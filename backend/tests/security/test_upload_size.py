@@ -88,13 +88,18 @@ async def test_small_upload_and_other_paths_pass():
 
 @pytest.mark.asyncio
 async def test_area_upload_of_every_ca_version_is_limited():
-    """Wiring: the main app limits POST /api/ca/v{N}/areas, before auth runs."""
+    """Wiring: the main app limits POST /api/ca/v{N}/areas, before the token is verified.
+
+    With a bearer header: without one, the request gets 401 first (see test_bearer_required).
+    """
     oversize = b"x" * (2 * 1024 * 1024)
     async with AsyncClient(
         transport=ASGITransport(app=main_app), base_url="http://t"
     ) as c:
         for version in ("v1", "v2"):
             response = await c.post(
-                f"/api/ca/{version}/areas", files={"file": ("a.zip", oversize)}
+                f"/api/ca/{version}/areas",
+                files={"file": ("a.zip", oversize)},
+                headers={"Authorization": "Bearer t"},
             )
             assert response.status_code == status.HTTP_413_CONTENT_TOO_LARGE

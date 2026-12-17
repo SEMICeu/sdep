@@ -116,7 +116,7 @@ def test_csp_policy(client: httpx.Client, stats: TestStats, base_url: str, endpo
 
     checks = (
         ("default-src 'self'", "default-src 'self' (only same-origin resources)", "default-src 'self' missing or incorrect"),
-        (None, "script-src allows cdn.jsdelivr.net (for Swagger UI)", "script-src may not allow Swagger UI CDN"),
+        (None, "script-src 'self' only (no CDN, no inline script)", "script-src allows more than 'self'"),
         ("frame-ancestors 'none'", "frame-ancestors 'none' (clickjacking protection)", "frame-ancestors 'none' missing"),
         ("object-src 'none'", "object-src 'none' (blocks object/embed XSS)", "object-src 'none' missing"),
     )
@@ -131,10 +131,10 @@ def test_csp_policy(client: httpx.Client, stats: TestStats, base_url: str, endpo
         print(f"  {fail_msg} FAIL")
         stats.failed += 1
 
-    # script-src CDN (regex, like the original `grep "script-src.*cdn.jsdelivr.net"`)
+    # script-src: the whole directive, so an extra source fails
     _needle, ok_msg, fail_msg = checks[1]
     stats.total += 1
-    if re.search(r"script-src.*cdn\.jsdelivr\.net", csp):
+    if re.search(r"script-src 'self'\s*(;|$)", csp):
         print(f"  {ok_msg} OK")
         stats.passed += 1
     else:

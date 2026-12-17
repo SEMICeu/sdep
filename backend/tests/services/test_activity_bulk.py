@@ -347,6 +347,7 @@ class TestActivityBulkService:
         assert response.results[0].status == "NOK"
         assert response.results[0].errors is not None
         assert "Superseded by later item" in response.results[0].errors.detail[0].msg
+        assert response.results[0].errors.detail[0].loc == ["activityId"]
         assert response.results[1].status == "OK"
         assert response.results[1].activity is not None
         assert response.results[1].activity.area_name == "Service Area"

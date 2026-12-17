@@ -183,16 +183,16 @@ What happens when you submit a record:
 | Submitted   | Empty                               | New                                     | A new record, new ID is created and returned by SDEP                              |
 | Resubmitted | Empty                               | Same as before                          | No new record, same ID is returned by SDEP (**idempotency**)                      |
 | Resubmitted | Empty                               | Other value in key field(s) **[1]**     | A new record, new ID is created and returned by SDEP                              |
-| Resubmitted | Empty                               | Other value in non-key field(s) **[1]** | A new version of the record (**versioning**), same ID is returned by SDEP **[3]** |
+| Resubmitted | Empty                               | Other value in non-key field(s) **[1]** | A new version of the record (**versioning**), same ID is returned by SDEP **[2]** |
 | Submitted   | New, as created by the client (you) | New                                     | A new record, the supplied ID is returned as-is by SDEP                           |
-| Resubmitted | Existing **[2]**                    | Same as before                          | No new record, same ID is returned by SDEP (**idempotency**)                      |
-| Resubmitted | Existing                            | Different from before                   | A new version of the record (**versioning**), same ID is returned by SDEP **[3]** |
+| Resubmitted | Existing **[3]**                    | Same as before                          | No new record, same ID is returned by SDEP (**idempotency**)                      |
+| Resubmitted | Existing                            | Different from before                   | A new version of the record (**versioning**), same ID is returned by SDEP **[2]** |
 
 [1] SDEP creates the ID from the key fields of the record: for an area all its fields, for an activity `registrationNumber`, `startDatetime`, `endDatetime` and `url`, for a listing `url`. See [ID management](./ARCHITECTURE_TECH.md#id-management).
 
-[2] Earlier created by SDEP and kept by you, or earlier created by you.
+[2] This represents an update or correction, e.g. a corrected shapefile for an area (CA), or another number of guests for an activity (STR). A listing can only be corrected while it is `pending`: once screened, a listing without ID gets a new ID (a new listing), a listing with an existing ID is refused (`conflict_error`).
 
-[3] This represents an update or correction, e.g. a corrected shapefile for an area (CA), or another number of guests for an activity (STR). A listing can only be corrected while it is `pending`: once screened, a listing without ID gets a new ID (a new listing), a listing with an existing ID is refused (`conflict_error`).
+[3] Earlier created by SDEP and kept by you, or earlier created by you.
 
 ---
 
@@ -222,6 +222,9 @@ Choice between random or deterministic UUIDs:
   - Advantage: no need to store the mapping
   - Disadvantage: the structure or values of the fields that the UUID is derived from may never change afterwards (a change gives another UUID)
   - Rule: derive the UUID from a stable key, not from content that may change over time
+  - Recommendation: use a private namespace (UUIDv5) or HMAC with a secret key (UUIDv8), so that other parties cannot compute your UUID from public data, e.g. a registration number
+
+> Disclaimer: integration partners are responsible for computing their UUIDs in a safe manner.
 
 In short: one record, one ID, for its whole lifecycle.
 

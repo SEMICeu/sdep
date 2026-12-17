@@ -1,5 +1,32 @@
 {
   "components": {
+    "headers": {
+      "API-Version": {
+        "description": "SDEP release version in `major.minor.patch` format, where `major` denotes the current stable API version",
+        "schema": {
+          "examples": [
+            "1.11.0"
+          ],
+          "type": "string"
+        }
+      },
+      "Retry-After": {
+        "description": "Seconds to wait before a retry, SDEP sends 30 (RFC 9110, section 10.2.3)",
+        "schema": {
+          "examples": [
+            30
+          ],
+          "type": "integer"
+        }
+      },
+      "X-Request-ID": {
+        "description": "SDEP request correlation ID, quote it when you report a problem",
+        "schema": {
+          "format": "uuid",
+          "type": "string"
+        }
+      }
+    },
     "schemas": {
       "ActivityCountResponse": {
         "description": "Count of activities response schema.",
@@ -508,6 +535,16 @@
       },
       "ErrorDetail": {
         "description": "Detail of a single error.",
+        "examples": [
+          {
+            "loc": [
+              "body",
+              "areaId"
+            ],
+            "msg": "Field required",
+            "type": "missing"
+          }
+        ],
         "properties": {
           "loc": {
             "anyOf": [
@@ -537,7 +574,7 @@
             "type": "string"
           },
           "type": {
-            "description": "Error type identifier",
+            "description": "Error type. One of these codes, or the Pydantic type of a field error (e.g. `missing`, `string_too_short`):\n\n- `authentication_error`: 401, the token is missing, invalid or expired\n- `authorization_error`: 403, the token lacks a required role\n- `not_found_error`: 404, the resource does not exist, or is not yours\n- `validation_error`: Invalid input, e.g. a query parameter or an upload\n- `business_logic_error`: A business rule is violated, e.g. an id of the wrong form\n- `regulation_error`: The area is not regulated for this kind of record\n- `duplicate_error`: 409, the id belongs to another owner, do not retry\n- `conflict_error`: 409, a concurrent request wrote the record first, retry\n- `service_unavailable`: 503, a dependency is down, retry later\n- `internal_error`: 500, an unexpected error\n- `server_error`: 5xx from an HTTP exception\n- `malware_detected`: 400, the upload may contain malware (v2)",
             "title": "Type",
             "type": "string"
           }
@@ -551,6 +588,16 @@
       },
       "ErrorResponse": {
         "description": "Standardized error response format.",
+        "examples": [
+          {
+            "detail": [
+              {
+                "msg": "Area with areaId '00000000-0000-0000-0000-000000000000' not found",
+                "type": "not_found_error"
+              }
+            ]
+          }
+        ],
         "properties": {
           "detail": {
             "description": "List of error details",
@@ -587,7 +634,7 @@
         "type": "object"
       },
       "ListingFlag": {
-        "description": "Flag code raised by listing screening, see docs/LISTING_FUNC.md.",
+        "description": "Flag code raised by listing screening:\n\n- `ABS`: absent registration number, the listing is declared as short-term rental but has no registration number\n- `UNK`: unknown registration number, the number is not in the register\n- `EXP`: expired registration number, the number is known but no longer valid\n- `MIS`: mismatched address, the address does not match the registration\n- `NPR`: not a private residence, the registered address is not a private residence\n- `UNX`: unexpected registration number, the listing has a number but is not declared as short-term rental\n- `UDS`: undeclared short-term rental, the listing is not declared and has no number, but its address is a private residence\n\nThe decision table is in the listing technical documentation, section \"Flag codes\".",
         "enum": [
           "ABS",
           "UNK",
@@ -927,6 +974,12 @@
       }
     },
     "securitySchemes": {
+      "BearerAuth": {
+        "bearerFormat": "JWT",
+        "description": "Access token from the token endpoint. The roles in its `realm_access.roles` claim must include the roles that each operation lists",
+        "scheme": "bearer",
+        "type": "http"
+      },
       "OAuth2ClientCredentials": {
         "flows": {
           "clientCredentials": {
@@ -944,7 +997,7 @@
       "name": "Nationaal Coordinator SDEP",
       "url": "https://minvro.nl/"
     },
-    "description": "Endpoints for competent authorities to manage areas, to view activities and platforms, and to view acknowledged listings (random checks). Status: alpha. Changes from CA v1: adds `GET /listings` and `GET /listings/count` (acknowledged listings in own areas, random checks); adds `GET /platforms` and `GET /platforms/count`; no other changes.",
+    "description": "Endpoints for competent authorities to manage areas, to view activities and platforms, and to view acknowledged listings (random checks).\n\nStatus: alpha.\n\nChanges from [CA v1](../v1/docs) (breaking):\n\n- Malware found on `POST /areas` has its own error type, `malware_detected`\n\nChanges from [CA v1](../v1/docs) (non-breaking):\n\n- Renames `operationId` `getActivityByCompetentAuthority`, `countActivities` and `getOwnAreas` to `...V2` (all generated clients must be regenerated)\n- The OpenAPI document names the required roles per operation (all generated clients must be regenerated)\n- Declares the `API-Version`, `X-Request-ID` and `Retry-After` response headers, which v1 sends too\n- Adds `GET /listings` and `GET /listings/count` (acknowledged listings in own areas, random checks)\n- Adds `GET /platforms` and `GET /platforms/count`",
     "title": "SDEP - Competent Authority (CA) API",
     "version": "<frozen-version>"
   },
@@ -1125,7 +1178,15 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "Successful Response",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "400": {
             "content": {
@@ -1135,7 +1196,15 @@
                 }
               }
             },
-            "description": "Bad request - invalid query parameters"
+            "description": "Bad request - invalid query parameters",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "401": {
             "content": {
@@ -1145,21 +1214,83 @@
                 }
               }
             },
-            "description": "Unauthorized - missing or invalid token"
+            "description": "Unauthorized - missing or invalid token",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "403": {
-            "description": "Forbidden - insufficient permissions"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden - insufficient permissions",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "500": {
-            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "503": {
-            "description": "Service Unavailable - temporarily unable to process requests due to overload, maintenance, or dependency issues (database/authorization server)"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable - a dependency (database, authorization server, ...) is temporarily unavailable, retry after the `Retry-After` seconds",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           }
         },
         "security": [
           {
             "OAuth2ClientCredentials": []
+          },
+          {
+            "BearerAuth": [
+              "sdep_ca",
+              "sdep_read"
+            ]
           }
         ],
         "summary": "Get activities for the currently authenticated competent authority",
@@ -1270,12 +1401,41 @@
           "200": {
             "content": {
               "application/json": {
+                "example": {
+                  "count": 42
+                },
                 "schema": {
                   "$ref": "#/components/schemas/ActivityCountResponse"
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "Successful Response",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request - invalid query or path parameter",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "401": {
             "content": {
@@ -1285,21 +1445,83 @@
                 }
               }
             },
-            "description": "Unauthorized - missing or invalid token"
+            "description": "Unauthorized - missing or invalid token",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "403": {
-            "description": "Forbidden - insufficient permissions"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden - insufficient permissions",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "500": {
-            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "503": {
-            "description": "Service Unavailable - temporarily unable to process requests due to overload, maintenance, or dependency issues (database/authorization server)"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable - a dependency (database, authorization server, ...) is temporarily unavailable, retry after the `Retry-After` seconds",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           }
         },
         "security": [
           {
             "OAuth2ClientCredentials": []
+          },
+          {
+            "BearerAuth": [
+              "sdep_ca",
+              "sdep_read"
+            ]
           }
         ],
         "summary": "Get activities count for the currently authenticated competent authority (optional, to support pagination)",
@@ -1368,7 +1590,15 @@
                 }
               }
             },
-            "description": "List of areas owned by the authenticated competent authority"
+            "description": "List of areas owned by the authenticated competent authority",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "400": {
             "content": {
@@ -1378,7 +1608,15 @@
                 }
               }
             },
-            "description": "Bad request - invalid query parameters"
+            "description": "Bad request - invalid query parameters",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "401": {
             "content": {
@@ -1388,21 +1626,83 @@
                 }
               }
             },
-            "description": "Unauthorized - missing or invalid token"
+            "description": "Unauthorized - missing or invalid token",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "403": {
-            "description": "Forbidden - insufficient permissions"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden - insufficient permissions",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "500": {
-            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "503": {
-            "description": "Service Unavailable - temporarily unable to process requests due to overload, maintenance, or dependency issues (database/authorization server)"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable - a dependency (database, authorization server, ...) is temporarily unavailable, retry after the `Retry-After` seconds",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           }
         },
         "security": [
           {
             "OAuth2ClientCredentials": []
+          },
+          {
+            "BearerAuth": [
+              "sdep_ca",
+              "sdep_read"
+            ]
           }
         ],
         "summary": "Get areas for the currently authenticated competent authority",
@@ -1411,7 +1711,7 @@
         ]
       },
       "post": {
-        "description": "Submit a single area into the areas collection for the currently authenticated competent authority.\n\n**ID Pattern:**\n- `areaId` is **provided by the competent authority** as a business identifier (optional, currently recommended, in the future required), otherwise it is **generated by SDEP**\n- When provided by the competent authority\n  - The recommended `areaId` format is a lowercase UUID (UUIDv4, v5 or v8, RFC 9562).\n  - This prevents uniqueness conflicts with other competent authorities.\n  - The reference implementation SDEP-NL (country-specific) also validates the UUID syntax (any other format \u2192 NOK `422`, `business_logic_error`).\n- When generated by SDEP\n  - The UUID is generated as a deterministic, lowercase UUIDv8 (RFC 9562).\n  - This generation is deprecated, but stays supported until UUIDs provided by the competent authority have become mandatory.\n- An `areaId`, whether supplied or generated, remains permanently associated with exactly one competent authority\n  - Even after the area is deleted, to ensure referential integrity\n- An `areaId` (from the contract perspective) is currently case-sensitive and preserved exactly as submitted\n  - So existing non-UUID identifiers can stay as they are\n  - For example, `My3F2A` and `My3f2a` are treated as distinct IDs.\n  - In SDEP-NL, a new ID is always a lowercase UUID, so this use case does not apply there.\n- A returned `areaId` should always be kept\n  - It is needed when wanting to update or correct the area.\n\n**Versioning:**\n\n| Supplied `areaId` by client         | Area content   | Result                                                                                                 |\n| ----------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------ |\n| **New, lowercase UUID**             | New            | OK `201`, new area **[1]**                                                                             |\n| New, other format (deprecated)      | New            | OK `201`, new area, unless taken by another competent authority (NOK `409`, `duplicate_error`) **[2]** |\n| **Existing, lowercase UUID**        | Same as before | OK `201`, stored area **[3]**                                                                          |\n| **Existing, lowercase UUID**        | Other          | OK `201`, new version (an update or correction)                                                        |\n| Existing, other format (deprecated) | Same as before | OK `201`, stored area **[3]**                                                                          |\n| Existing, other format (deprecated) | Other          | OK `201`, new version (an update or correction)                                                        |\n| **Already deleted**                 | Any            | NOK `422`, `business_logic_error`                                                                      |\n| Empty (deprecated)                  | New            | OK `201`, new area, generated `areaId`                                                                 |\n| Empty (deprecated)                  | Same as before | OK `201`, stored area **[3]**                                                                          |\n| Empty (deprecated)                  | Other **[4]**  | OK `201`, new area, new generated `areaId`                                                             |\n\n[1] Unless taken by another competent authority (NOK `409`, `duplicate_error`). This is checked for, but with a UUID this practically never happens.\n\n[2] A new ID in another format is not supported by the reference implementation SDEP-NL, only the UUID syntax is accepted (NOK `422`, `business_logic_error`).\n\n[3] Same `areaId` and `createdAt` as stored, nothing new is stored (idempotent).\n\n[4] Every field of an area is part of its key, so other content gives a new area.\n\n- Area content means `areaName`, `regulation`, filename and file content\n- Equal values count as the same content, e.g. an omitted `regulation` counts as `all`, and an empty `areaName` (also only spaces) counts as an omitted one\n- After a delete, the same upload without `areaId` \u2192 OK `201` with a new area, with a new generated `areaId`\n- Unique constraint: (`areaId`, `createdAt`)\n\n**Limiting:**\n- Only `.zip` files are accepted (validated by filename extension and file content)\n- Max. 1 MiB (1,048,576 bytes) per file\n- This is to ensure predictable performance, reduce abuse risk, and improve overall reliability\n\n**The request contains (multipart/form-data):**\n- `areaId`: Functional ID identifying this area (optionally supplied: a lowercase UUID RFC 9562 for a new ID, alphanumeric with hyphens `^[A-Za-z0-9\\-]+$`, max 64 chars; auto-generated as deterministic UUIDv8 RFC 9562 if not supplied, deprecated)\n- `areaName`: Display name (optional, max 64 chars)\n- `regulation`: Regulation type of the area - 'listing', 'activity', or 'all' (optional, defaults to 'all' when not supplied)\n- `file`: Shapefile upload (.zip only, max 1 MiB)\n\n**The response contains:**\n- `areaId`: Functional ID identifying this area\n- `areaName`: Display name (optional) of the area\n- `regulation`: Regulation type of the area - 'listing', 'activity', or 'all'\n- `filename`: Name of the area shapefile (e.g., 'area.zip')\n- `competentAuthorityId`: Functional ID of the competent authority that owns the area\n- `competentAuthorityName`: Display name (optional) of the competent authority\n- `createdAt`: Timestamp when this area version was created (UTC)",
+        "description": "Submit a single area into the areas collection for the currently authenticated competent authority.\n\n**ID Pattern:**\n- `areaId` is **provided by the competent authority** as a business identifier (optional, currently recommended, in the future required), otherwise it is **generated by SDEP**\n- When provided by the competent authority\n  - The recommended `areaId` format is a lowercase UUID (UUIDv4, v5 or v8, RFC 9562).\n  - This prevents uniqueness conflicts with other competent authorities.\n  - The reference implementation SDEP-NL (country-specific) already validates the UUID syntax (any other format \u2192 NOK `422`, `business_logic_error`).\n- When generated by SDEP\n  - The UUID is generated as a deterministic, lowercase UUIDv8 (RFC 9562).\n  - This generation is deprecated, but stays supported until UUIDs provided by the competent authority have become mandatory.\n- An `areaId`, whether supplied or generated, remains permanently associated with exactly one competent authority\n  - Even after the area is deleted, to ensure referential integrity\n- An `areaId` (from the contract perspective) is currently case-sensitive and preserved exactly as submitted\n  - So existing non-UUID identifiers can stay as they are\n  - For example, `My3F2A` and `My3f2a` are treated as distinct IDs.\n  - In SDEP-NL, a new ID is always a lowercase UUID, so this use case does not apply there.\n- A returned `areaId` should always be kept\n  - It is needed when wanting to update or correct the area.\n\n**Versioning:**\n\n| Supplied `areaId` by client         | Area content   | Result                                                                                                 |\n| ----------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------ |\n| **New, lowercase UUID**             | New            | OK `201`, new area **[1]**                                                                             |\n| New, other format (deprecated)      | New            | OK `201`, new area, unless taken by another competent authority (NOK `409`, `duplicate_error`) **[2]** |\n| **Existing, lowercase UUID**        | Same as before | OK `201`, stored area **[3]**                                                                          |\n| **Existing, lowercase UUID**        | Other          | OK `201`, new version (an update or correction)                                                        |\n| Existing, other format (deprecated) | Same as before | OK `201`, stored area **[3]**                                                                          |\n| Existing, other format (deprecated) | Other          | OK `201`, new version (an update or correction)                                                        |\n| **Already deleted**                 | Any            | NOK `422`, `business_logic_error`                                                                      |\n| Empty (deprecated)                  | New            | OK `201`, new area, generated `areaId`                                                                 |\n| Empty (deprecated)                  | Same as before | OK `201`, stored area **[3]**                                                                          |\n| Empty (deprecated)                  | Other **[4]**  | OK `201`, new area, new generated `areaId`                                                             |\n\n[1] Unless taken by another competent authority (NOK `409`, `duplicate_error`). This is checked for, but with a UUID this practically never happens.\n\n[2] A new ID in another format is not supported by the reference implementation SDEP-NL, only the UUID syntax is accepted (NOK `422`, `business_logic_error`).\n\n[3] Same `areaId` and `createdAt` as stored, nothing new is stored (idempotent).\n\n[4] Every field of an area is part of its key, so other content gives a new area.\n\n- Area content means `areaName`, `regulation`, filename and file content\n- Equal values count as the same content, e.g. an omitted `regulation` counts as `all`, and an empty `areaName` (also only spaces) counts as an omitted one\n- After a delete, the same upload without `areaId` \u2192 OK `201` with a new area, with a new generated `areaId`\n- Unique constraint: (`areaId`, `createdAt`)\n\n**Limiting:**\n- Only `.zip` files are accepted (validated by filename extension and file content)\n- Max. 1 MiB (1,048,576 bytes) per file\n- A plain zip: not encrypted, no zip64 format, no zip or other archive (7z, RAR, gzip, bzip2, xz, tar) inside the zip, as these cannot be checked for malware\n- Max. 100 MiB after unpacking, all files in the zip together\n- This is to ensure predictable performance, reduce abuse risk, and improve overall reliability\n\n**The request contains (multipart/form-data):**\n- `areaId`: Functional ID identifying this area (optionally supplied: a lowercase UUID RFC 9562 for a new ID, alphanumeric with hyphens `^[A-Za-z0-9\\-]+$`, max 64 chars; auto-generated as deterministic UUIDv8 RFC 9562 if not supplied, deprecated)\n- `areaName`: Display name (optional, max 64 chars)\n- `regulation`: Regulation type of the area - 'listing', 'activity', or 'all' (optional, defaults to 'all' when not supplied)\n- `file`: Shapefile upload (.zip only, max 1 MiB)\n\n**The response contains:**\n- `areaId`: Functional ID identifying this area\n- `areaName`: Display name (optional) of the area\n- `regulation`: Regulation type of the area - 'listing', 'activity', or 'all'\n- `filename`: Name of the area shapefile (e.g., 'area.zip')\n- `competentAuthorityId`: Functional ID of the competent authority that owns the area\n- `competentAuthorityName`: Display name (optional) of the competent authority\n- `createdAt`: Timestamp when this area version was created (UTC)",
         "operationId": "postArea",
         "requestBody": {
           "content": {
@@ -1427,12 +1727,46 @@
           "201": {
             "content": {
               "application/json": {
+                "example": {
+                  "areaId": "58ff0814-3aa1-5019-9afb-3cd9f398602c",
+                  "areaName": "Amsterdam",
+                  "competentAuthorityId": "c4ac8ccf-a281-5789-bad7-28dfac20ca7f",
+                  "competentAuthorityName": "Amsterdam (inclusief Weesp)",
+                  "createdAt": "2025-01-01T00:00:00Z",
+                  "filename": "Amsterdam.zip"
+                },
                 "schema": {
                   "$ref": "#/components/schemas/AreaResponse"
                 }
               }
             },
-            "description": "Area created successfully"
+            "description": "Area created successfully",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request - the file may contain malicious content (type `validation_error` in v1, `malware_detected` in v2)",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "401": {
             "content": {
@@ -1442,10 +1776,33 @@
                 }
               }
             },
-            "description": "Unauthorized - missing or invalid token"
+            "description": "Unauthorized - missing or invalid token",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "403": {
-            "description": "Forbidden - insufficient permissions"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden - insufficient permissions",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "409": {
             "content": {
@@ -1455,7 +1812,33 @@
                 }
               }
             },
-            "description": "Conflict - areaId of another competent authority (`duplicate_error`, do not retry), or a concurrent request (`conflict_error`, retry)"
+            "description": "Conflict - areaId of another competent authority (`duplicate_error`, do not retry), or a concurrent request (`conflict_error`, retry)",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large - the request is larger than 1 MiB plus a small multipart envelope, checked before the body is read",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "422": {
             "content": {
@@ -1465,18 +1848,65 @@
                 }
               }
             },
-            "description": "Validation Error - business rule violation"
+            "description": "Validation Error - invalid form field, or the file is not a complete, plain zip of at most 1 MiB, and 100 MiB after unpacking (not encrypted, no zip64, no zip or other archive inside the zip), or a business rule violation",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "500": {
-            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "503": {
-            "description": "Service Unavailable - temporarily unable to process requests due to overload, maintenance, or dependency issues (database/authorization server)"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable - a dependency (database, authorization server, ...) is temporarily unavailable, retry after the `Retry-After` seconds",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           }
         },
         "security": [
           {
             "OAuth2ClientCredentials": []
+          },
+          {
+            "BearerAuth": [
+              "sdep_ca",
+              "sdep_write"
+            ]
           }
         ],
         "summary": "Submit a single area into the areas collection for the currently authenticated competent authority",
@@ -1493,12 +1923,23 @@
           "200": {
             "content": {
               "application/json": {
+                "example": {
+                  "count": 42
+                },
                 "schema": {
                   "$ref": "#/components/schemas/AreaCountResponse"
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "Successful Response",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "401": {
             "content": {
@@ -1508,21 +1949,83 @@
                 }
               }
             },
-            "description": "Unauthorized - missing or invalid token"
+            "description": "Unauthorized - missing or invalid token",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "403": {
-            "description": "Forbidden - insufficient permissions"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden - insufficient permissions",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "500": {
-            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "503": {
-            "description": "Service Unavailable - temporarily unable to process requests due to overload, maintenance, or dependency issues (database/authorization server)"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable - a dependency (database, authorization server, ...) is temporarily unavailable, retry after the `Retry-After` seconds",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           }
         },
         "security": [
           {
             "OAuth2ClientCredentials": []
+          },
+          {
+            "BearerAuth": [
+              "sdep_ca",
+              "sdep_read"
+            ]
           }
         ],
         "summary": "Get areas count for the currently authenticated competent authority (optional, to support pagination)",
@@ -1551,7 +2054,15 @@
         ],
         "responses": {
           "204": {
-            "description": "Success - area deleted (deactivate)"
+            "description": "Success - area deleted (deactivate)",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "401": {
             "content": {
@@ -1561,13 +2072,51 @@
                 }
               }
             },
-            "description": "Unauthorized - missing or invalid token"
+            "description": "Unauthorized - missing or invalid token",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "403": {
-            "description": "Forbidden - insufficient permissions"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden - insufficient permissions",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "404": {
-            "description": "Resource Not Found - area unavailable, already deleted, or not owned by this CA"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Resource Not Found - area unavailable, already deleted, or not owned by this CA",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "422": {
             "content": {
@@ -1577,18 +2126,65 @@
                 }
               }
             },
-            "description": "Validation Error - business rule violation"
+            "description": "Validation Error - business rule violation",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "500": {
-            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "503": {
-            "description": "Service Unavailable - temporarily unable to process requests due to overload, maintenance, or dependency issues (database/authorization server)"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable - a dependency (database, authorization server, ...) is temporarily unavailable, retry after the `Retry-After` seconds",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           }
         },
         "security": [
           {
             "OAuth2ClientCredentials": []
+          },
+          {
+            "BearerAuth": [
+              "sdep_ca",
+              "sdep_write"
+            ]
           }
         ],
         "summary": "Delete (deactivate) an area from the areas collection for the currently authenticated competent authority",
@@ -1618,7 +2214,33 @@
             "content": {
               "application/zip": {}
             },
-            "description": "Successful Response"
+            "description": "Successful Response",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request - invalid query or path parameter",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "401": {
             "content": {
@@ -1628,24 +2250,101 @@
                 }
               }
             },
-            "description": "Unauthorized - missing or invalid token"
+            "description": "Unauthorized - missing or invalid token",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "403": {
-            "description": "Forbidden - insufficient permissions"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden - insufficient permissions",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "404": {
-            "description": "Resource Not Found - area unavailable, deleted, or not owned by this CA"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Resource Not Found - area unavailable, deleted, or not owned by this CA",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "500": {
-            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "503": {
-            "description": "Service Unavailable - temporarily unable to process requests due to overload, maintenance, or dependency issues (database/authorization server)"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable - a dependency (database, authorization server, ...) is temporarily unavailable, retry after the `Retry-After` seconds",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           }
         },
         "security": [
           {
             "OAuth2ClientCredentials": []
+          },
+          {
+            "BearerAuth": [
+              "sdep_ca",
+              "sdep_read"
+            ]
           }
         ],
         "summary": "Get area (shapefile) for the currently authenticated competent authority",
@@ -1846,7 +2545,15 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "Successful Response",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "400": {
             "content": {
@@ -1856,7 +2563,15 @@
                 }
               }
             },
-            "description": "Bad request - invalid query parameters"
+            "description": "Bad request - invalid query parameters",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "401": {
             "content": {
@@ -1866,21 +2581,83 @@
                 }
               }
             },
-            "description": "Unauthorized - missing or invalid token"
+            "description": "Unauthorized - missing or invalid token",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "403": {
-            "description": "Forbidden - insufficient permissions"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden - insufficient permissions",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "500": {
-            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "503": {
-            "description": "Service Unavailable - temporarily unable to process requests due to overload, maintenance, or dependency issues (database/authorization server)"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable - a dependency (database, authorization server, ...) is temporarily unavailable, retry after the `Retry-After` seconds",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           }
         },
         "security": [
           {
             "OAuth2ClientCredentials": []
+          },
+          {
+            "BearerAuth": [
+              "sdep_ca",
+              "sdep_read"
+            ]
           }
         ],
         "summary": "Get the acknowledged listings in the areas of the currently authenticated competent authority",
@@ -2012,12 +2789,23 @@
           "200": {
             "content": {
               "application/json": {
+                "example": {
+                  "count": 42
+                },
                 "schema": {
                   "$ref": "#/components/schemas/ListingCountResponse"
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "Successful Response",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "400": {
             "content": {
@@ -2027,7 +2815,15 @@
                 }
               }
             },
-            "description": "Bad request - invalid query parameters"
+            "description": "Bad request - invalid query parameters",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "401": {
             "content": {
@@ -2037,21 +2833,83 @@
                 }
               }
             },
-            "description": "Unauthorized - missing or invalid token"
+            "description": "Unauthorized - missing or invalid token",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "403": {
-            "description": "Forbidden - insufficient permissions"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden - insufficient permissions",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "500": {
-            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "503": {
-            "description": "Service Unavailable - temporarily unable to process requests due to overload, maintenance, or dependency issues (database/authorization server)"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable - a dependency (database, authorization server, ...) is temporarily unavailable, retry after the `Retry-After` seconds",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           }
         },
         "security": [
           {
             "OAuth2ClientCredentials": []
+          },
+          {
+            "BearerAuth": [
+              "sdep_ca",
+              "sdep_read"
+            ]
           }
         ],
         "summary": "Get the count of acknowledged listings in the areas of the currently authenticated competent authority (optional, to support pagination)",
@@ -2116,7 +2974,15 @@
                 }
               }
             },
-            "description": "List of platforms"
+            "description": "List of platforms",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "400": {
             "content": {
@@ -2126,7 +2992,15 @@
                 }
               }
             },
-            "description": "Bad request - invalid query parameters"
+            "description": "Bad request - invalid query parameters",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "401": {
             "content": {
@@ -2136,21 +3010,83 @@
                 }
               }
             },
-            "description": "Unauthorized - missing or invalid token"
+            "description": "Unauthorized - missing or invalid token",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "403": {
-            "description": "Forbidden - insufficient permissions"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden - insufficient permissions",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "500": {
-            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "503": {
-            "description": "Service Unavailable - temporarily unable to process requests due to overload, maintenance, or dependency issues (database/authorization server)"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable - a dependency (database, authorization server, ...) is temporarily unavailable, retry after the `Retry-After` seconds",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           }
         },
         "security": [
           {
             "OAuth2ClientCredentials": []
+          },
+          {
+            "BearerAuth": [
+              "sdep_ca",
+              "sdep_read"
+            ]
           }
         ],
         "summary": "Get all platforms",
@@ -2167,12 +3103,23 @@
           "200": {
             "content": {
               "application/json": {
+                "example": {
+                  "count": 12
+                },
                 "schema": {
                   "$ref": "#/components/schemas/PlatformCountResponse"
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "Successful Response",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "401": {
             "content": {
@@ -2182,21 +3129,83 @@
                 }
               }
             },
-            "description": "Unauthorized - missing or invalid token"
+            "description": "Unauthorized - missing or invalid token",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "403": {
-            "description": "Forbidden - insufficient permissions"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden - insufficient permissions",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "500": {
-            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "503": {
-            "description": "Service Unavailable - temporarily unable to process requests due to overload, maintenance, or dependency issues (database/authorization server)"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable - a dependency (database, authorization server, ...) is temporarily unavailable, retry after the `Retry-After` seconds",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           }
         },
         "security": [
           {
             "OAuth2ClientCredentials": []
+          },
+          {
+            "BearerAuth": [
+              "sdep_ca",
+              "sdep_read"
+            ]
           }
         ],
         "summary": "Get platforms count (optional, to support pagination)",

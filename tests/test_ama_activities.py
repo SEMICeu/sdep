@@ -367,7 +367,7 @@ def main() -> int:
             skip(stats, "Test 6 skipped: CA1_CLIENT_ID/CA1_CLIENT_SECRET not set")
         print()
 
-        # Tests 7-12: AMA v1 declares all five filters (as STA v1).
+        # Tests 7-12: AMA declares all five filters (v1 and v2, as STA).
         run_filter_tests(
             stats,
             lambda suffix: get_activities(client, base_url, api_version, bearer_token, suffix),

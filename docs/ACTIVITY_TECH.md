@@ -216,7 +216,7 @@ B. Steps:
    | Step | Actor | Domain     | Roles                   | Fixed scope                                         |
    | ---- | ----- | ---------- | ----------------------- | --------------------------------------------------- |
    | 4.   | CA    | CA v1, v2  | `sdep_ca`, `sdep_read`  | Own areas (`client` is the CA, from `clientId`)     |
-   | 6.   | AMA   | AMA v1     | `sdep_ama`, `sdep_read` | None (`client=None`): all platforms and authorities |
+   | 6.   | AMA   | AMA v1, v2 | `sdep_ama`, `sdep_read` | None (`client=None`): all platforms and authorities |
    | 8.   | STA   | STA v1, v2 | `sdep_sta`, `sdep_read` | None (`client=None`): all platforms and authorities |
 
 2. Parse pagination and filters. An invalid value (non-UTC timestamp, bad functional ID) is HTTP 400, the query does not run. CA v1 and v2 declare the same filters, and `limit` defaults to 1000, the maximum.
@@ -287,6 +287,7 @@ The endpoint contract per domain and version is in [API](./API_TECH.md#surface).
 | `GET /activities`, `GET /activities/count` | STA v1 | `sta/routers/activities_v1.py`      | `activity.py`, via `activity_handlers.py` |
 | `GET /activities`, `GET /activities/count` | STA v2 | `sta/routers/activities_v1.py`      | `activity.py`, via `activity_handlers.py` |
 | `GET /activities`, `GET /activities/count` | AMA v1 | `ama/routers/activities_v1.py`      | `activity.py`, via `activity_handlers.py` |
+| `GET /activities`, `GET /activities/count` | AMA v2 | `ama/routers/activities_v1.py`      | `activity.py`, via `activity_handlers.py` |
 
 The read handler takes the scope as its `client` argument: a `Client` scopes the read to
 that competent authority, `None` makes it unscoped (STA and AMA). The argument is
@@ -325,7 +326,7 @@ documents the same response maximums as CA v2. The contract changes are listed i
 What is registered outside the activity files:
 
 - Keycloak roles `sdep_str` for the writes, `sdep_ca`, `sdep_sta` and `sdep_ama` for the reads, plus `sdep_read` and `sdep_write`, in `keycloak/roles.yaml` and the `Role` enum
-- Domain sub-app `/api/ama/v1`, with the same read handler and filters as STA v1 (`createdAtFrom`, `createdAtTo`, `areaId`, `platformId`, `competentAuthorityId`), see the [API surface](./API_TECH.md#activity-monitoring-authority-ama); a new sub-app follows the steps in [Adding a version](./API_TECH.md#adding-a-version)
+- Domain sub-apps `/api/ama/v1` and `/api/ama/v2`, with the same read handler and filters as STA v1 (`createdAtFrom`, `createdAtTo`, `areaId`, `platformId`, `competentAuthorityId`), see the [API surface](./API_TECH.md#activity-monitoring-authority-ama); a new sub-app follows the steps in [Adding a version](./API_TECH.md#adding-a-version)
 - Audit action rules for the activity endpoints, in `app/security/audit.py`
 - The bulk item schema `ActivityRequest` in `BULK_ITEM_SCHEMAS`, so the OpenAPI document keeps it as a component, see [OpenAPI document](./API_TECH.md#openapi-document)
 - The `Activity` class in `app/models/__init__.py` and the module in `app/crud/__init__.py`

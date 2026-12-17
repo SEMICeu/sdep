@@ -105,6 +105,15 @@ SECURED_ENDPOINTS = (
     ("GET", "/api/ama/v1/competent-authorities/count"),
     ("GET", "/api/ama/v1/platforms"),
     ("GET", "/api/ama/v1/platforms/count"),
+
+    ("GET", "/api/ama/v2/activities"),
+    ("GET", "/api/ama/v2/activities/count"),
+    ("GET", "/api/ama/v2/areas"),
+    ("GET", "/api/ama/v2/areas/count"),
+    ("GET", "/api/ama/v2/competent-authorities"),
+    ("GET", "/api/ama/v2/competent-authorities/count"),
+    ("GET", "/api/ama/v2/platforms"),
+    ("GET", "/api/ama/v2/platforms/count"),
 )
 
 
@@ -143,6 +152,27 @@ def main() -> int:
                 stats.passed += 1
             else:
                 print(f"{method} {path} - Expected 401 but got {code}")
+                stats.failed += 1
+
+        # The bearer header is checked before the body is read, so invalid JSON gets 401, not 422
+        print()
+        print("Testing secured POST endpoints with an invalid body...")
+        print()
+        for method, path in SECURED_ENDPOINTS:
+            if method != "POST":
+                continue
+            stats.total += 1
+            code = client.request(
+                method,
+                f"{base_url}{path}",
+                content=b"{not json",
+                headers={"Content-Type": "application/json"},
+            ).status_code
+            if code == 401:
+                print(f"{method} {path} (invalid body) - Correctly returns 401 Unauthorized")
+                stats.passed += 1
+            else:
+                print(f"{method} {path} (invalid body) - Expected 401 but got {code}")
                 stats.failed += 1
 
     print()

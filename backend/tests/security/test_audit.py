@@ -1,14 +1,21 @@
 """Tests for audit log middleware."""
 
+import ast
 import asyncio
 import json
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import jwt
 import pytest
 from app.api.domain_registry import API_DOMAINS
 from app.main import app
-from app.security.audit import SKIP_PATHS, AuditLogMiddleware, _resolve_action
+from app.security.audit import (
+    REQUEST_ID_HEADER,
+    SKIP_PATHS,
+    AuditLogMiddleware,
+    _resolve_action,
+)
 from fastapi import FastAPI, HTTPException, Response, status
 from httpx import ASGITransport, AsyncClient
 
@@ -40,6 +47,8 @@ def _make_audit_test_app(status_code: int, jwt_payload: dict | None = None) -> F
             return await call_next(request)
 
     @test_app.get("/api/ping")
+    @test_app.get("/api/ca/v1/ping")
+    @test_app.get("/api/ca/v2/ping")
     async def ping():
         return Response(status_code=status_code)
 
@@ -165,6 +174,37 @@ class TestAuditMiddleware:
                 await client.get("/api/ca/v1/openapi.json")
                 await asyncio.sleep(0.1)
                 mock_write.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "path", ["/api/ca/v1/ping", "/api/ca/v2/ping", "/api/ping"]
+    )
+    @pytest.mark.parametrize("status_code", [200, 404, 500])
+    async def test_response_carries_the_audit_request_id(self, status_code, path):
+        """Every audited response returns the request ID of its audit record."""
+        transport = ASGITransport(app=_make_audit_test_app(status_code))
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            with patch(
+                "app.security.audit._write_audit_record", new_callable=AsyncMock
+            ) as mock_write:
+                response = await client.get(path)
+                await asyncio.sleep(0.1)
+
+        assert response.status_code == status_code
+        record = mock_write.call_args[0][0]
+        assert response.headers[REQUEST_ID_HEADER] == record.request_id
+
+    @pytest.mark.parametrize("version", ["v1", "v2"])
+    async def test_rejected_request_carries_a_request_id(self, version):
+        """A 401 from the real app, before any handler, still gets the header."""
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            with patch(
+                "app.security.audit._write_audit_record", new_callable=AsyncMock
+            ):
+                response = await client.get(f"/api/ca/{version}/areas")
+
+        assert response.status_code == status.HTTP_401_UNAUTHORIZED
+        assert response.headers[REQUEST_ID_HEADER]
 
     async def test_failure_status_logged_with_nok(self):
         """Test that failure status codes are logged with status_code='NOK'."""
@@ -325,6 +365,19 @@ class TestAuditMiddleware:
                 await asyncio.sleep(0.1)
                 mock_write.assert_not_called()
 
+    async def test_skip_docs_static_files(self):
+        """The files that a docs page loads create no audit record."""
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            with patch(
+                "app.security.audit._write_audit_record", new_callable=AsyncMock
+            ) as mock_write:
+                response = await client.get("/api/static/docs-landing.css")
+                await asyncio.sleep(0.1)
+
+        assert response.status_code == 200
+        mock_write.assert_not_called()
+
     async def test_skip_paths_keep_the_fixed_pages(self):
         """The fixed pages stay skipped next to the derived domain paths."""
         fixed = {
@@ -337,3 +390,24 @@ class TestAuditMiddleware:
             "/api/ping/docs",
         }
         assert fixed <= SKIP_PATHS
+
+    async def test_skip_paths_are_complete(self):
+        """The smoke test calls the docs pages of every version, and knows which are alpha.
+
+        Read as text, as the smoke test is a script of its own, outside the backend.
+        """
+        script = Path(__file__).resolve().parents[3] / "tests" / "test_smoketest.py"
+        constants = {
+            node.targets[0].id: ast.literal_eval(node.value)
+            for node in ast.parse(script.read_text(encoding="utf-8")).body
+            if isinstance(node, ast.Assign)
+            and isinstance(node.targets[0], ast.Name)
+            and node.targets[0].id in ("ENDPOINTS", "ALPHA_PREFIXES")
+        }
+        pages = {d.docs_path for d in API_DOMAINS} | {
+            d.openapi_path for d in API_DOMAINS
+        }
+        alpha = {f"{d.root_path}/" for d in API_DOMAINS if d.status == "alpha"}
+
+        assert pages <= set(constants["ENDPOINTS"])
+        assert set(constants["ALPHA_PREFIXES"]) == alpha

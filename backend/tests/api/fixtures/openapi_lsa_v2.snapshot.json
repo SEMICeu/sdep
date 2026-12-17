@@ -1,5 +1,32 @@
 {
   "components": {
+    "headers": {
+      "API-Version": {
+        "description": "SDEP release version in `major.minor.patch` format, where `major` denotes the current stable API version",
+        "schema": {
+          "examples": [
+            "1.11.0"
+          ],
+          "type": "string"
+        }
+      },
+      "Retry-After": {
+        "description": "Seconds to wait before a retry, SDEP sends 30 (RFC 9110, section 10.2.3)",
+        "schema": {
+          "examples": [
+            30
+          ],
+          "type": "integer"
+        }
+      },
+      "X-Request-ID": {
+        "description": "SDEP request correlation ID, quote it when you report a problem",
+        "schema": {
+          "format": "uuid",
+          "type": "string"
+        }
+      }
+    },
     "schemas": {
       "AreaCountResponse": {
         "description": "Count of areas response schema.",
@@ -293,6 +320,16 @@
       },
       "ErrorDetail": {
         "description": "Detail of a single error.",
+        "examples": [
+          {
+            "loc": [
+              "body",
+              "areaId"
+            ],
+            "msg": "Field required",
+            "type": "missing"
+          }
+        ],
         "properties": {
           "loc": {
             "anyOf": [
@@ -322,7 +359,7 @@
             "type": "string"
           },
           "type": {
-            "description": "Error type identifier",
+            "description": "Error type. One of these codes, or the Pydantic type of a field error (e.g. `missing`, `string_too_short`):\n\n- `authentication_error`: 401, the token is missing, invalid or expired\n- `authorization_error`: 403, the token lacks a required role\n- `not_found_error`: 404, the resource does not exist, or is not yours\n- `validation_error`: Invalid input, e.g. a query parameter or an upload\n- `business_logic_error`: A business rule is violated, e.g. an id of the wrong form\n- `regulation_error`: The area is not regulated for this kind of record\n- `duplicate_error`: 409, the id belongs to another owner, do not retry\n- `conflict_error`: 409, a concurrent request wrote the record first, retry\n- `service_unavailable`: 503, a dependency is down, retry later\n- `internal_error`: 500, an unexpected error\n- `server_error`: 5xx from an HTTP exception\n- `malware_detected`: 400, the upload may contain malware (v2)",
             "title": "Type",
             "type": "string"
           }
@@ -336,6 +373,16 @@
       },
       "ErrorResponse": {
         "description": "Standardized error response format.",
+        "examples": [
+          {
+            "detail": [
+              {
+                "msg": "Area with areaId '00000000-0000-0000-0000-000000000000' not found",
+                "type": "not_found_error"
+              }
+            ]
+          }
+        ],
         "properties": {
           "detail": {
             "description": "List of error details",
@@ -372,7 +419,7 @@
         "type": "object"
       },
       "ListingFlag": {
-        "description": "Flag code raised by listing screening, see docs/LISTING_FUNC.md.",
+        "description": "Flag code raised by listing screening:\n\n- `ABS`: absent registration number, the listing is declared as short-term rental but has no registration number\n- `UNK`: unknown registration number, the number is not in the register\n- `EXP`: expired registration number, the number is known but no longer valid\n- `MIS`: mismatched address, the address does not match the registration\n- `NPR`: not a private residence, the registered address is not a private residence\n- `UNX`: unexpected registration number, the listing has a number but is not declared as short-term rental\n- `UDS`: undeclared short-term rental, the listing is not declared and has no number, but its address is a private residence\n\nThe decision table is in the listing technical documentation, section \"Flag codes\".",
         "enum": [
           "ABS",
           "UNK",
@@ -921,6 +968,12 @@
       }
     },
     "securitySchemes": {
+      "BearerAuth": {
+        "bearerFormat": "JWT",
+        "description": "Access token from the token endpoint. The roles in its `realm_access.roles` claim must include the roles that each operation lists",
+        "scheme": "bearer",
+        "type": "http"
+      },
       "OAuth2ClientCredentials": {
         "flows": {
           "clientCredentials": {
@@ -938,7 +991,7 @@
       "name": "Nationaal Coordinator SDEP",
       "url": "https://minvro.nl/"
     },
-    "description": "Endpoints for the listing screening authority to retrieve submitted listings and to submit screening results (random checks), and to view platforms, competent authorities and areas. Status: alpha.",
+    "description": "Endpoints for the listing screening authority to retrieve submitted listings and to submit screening results (random checks), and to view platforms, competent authorities and areas.\n\nStatus: alpha.\n\nChanges from LSA v1 (breaking):\n\n- None, LSA starts at v2\n\nChanges from LSA v1 (non-breaking):\n\n- None, LSA starts at v2",
     "title": "SDEP - Listing Screening Authority (LSA) API",
     "version": "<frozen-version>"
   },
@@ -1013,7 +1066,15 @@
                 }
               }
             },
-            "description": "List of areas"
+            "description": "List of areas",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "400": {
             "content": {
@@ -1023,7 +1084,15 @@
                 }
               }
             },
-            "description": "Bad request - invalid query parameters"
+            "description": "Bad request - invalid query parameters",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "401": {
             "content": {
@@ -1033,21 +1102,83 @@
                 }
               }
             },
-            "description": "Unauthorized - missing or invalid token"
+            "description": "Unauthorized - missing or invalid token",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "403": {
-            "description": "Forbidden - insufficient permissions"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden - insufficient permissions",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "500": {
-            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "503": {
-            "description": "Service Unavailable - temporarily unable to process requests due to overload, maintenance, or dependency issues (database/authorization server)"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable - a dependency (database, authorization server, ...) is temporarily unavailable, retry after the `Retry-After` seconds",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           }
         },
         "security": [
           {
             "OAuth2ClientCredentials": []
+          },
+          {
+            "BearerAuth": [
+              "sdep_lsa",
+              "sdep_read"
+            ]
           }
         ],
         "summary": "Get all areas",
@@ -1064,12 +1195,23 @@
           "200": {
             "content": {
               "application/json": {
+                "example": {
+                  "count": 42
+                },
                 "schema": {
                   "$ref": "#/components/schemas/AreaCountResponse"
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "Successful Response",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "401": {
             "content": {
@@ -1079,21 +1221,83 @@
                 }
               }
             },
-            "description": "Unauthorized - missing or invalid token"
+            "description": "Unauthorized - missing or invalid token",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "403": {
-            "description": "Forbidden - insufficient permissions"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden - insufficient permissions",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "500": {
-            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "503": {
-            "description": "Service Unavailable - temporarily unable to process requests due to overload, maintenance, or dependency issues (database/authorization server)"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable - a dependency (database, authorization server, ...) is temporarily unavailable, retry after the `Retry-After` seconds",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           }
         },
         "security": [
           {
             "OAuth2ClientCredentials": []
+          },
+          {
+            "BearerAuth": [
+              "sdep_lsa",
+              "sdep_read"
+            ]
           }
         ],
         "summary": "Get areas count (optional, to support pagination)",
@@ -1158,7 +1362,15 @@
                 }
               }
             },
-            "description": "List of competent authorities"
+            "description": "List of competent authorities",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "400": {
             "content": {
@@ -1168,7 +1380,15 @@
                 }
               }
             },
-            "description": "Bad request - invalid query parameters"
+            "description": "Bad request - invalid query parameters",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "401": {
             "content": {
@@ -1178,21 +1398,83 @@
                 }
               }
             },
-            "description": "Unauthorized - missing or invalid token"
+            "description": "Unauthorized - missing or invalid token",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "403": {
-            "description": "Forbidden - insufficient permissions"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden - insufficient permissions",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "500": {
-            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "503": {
-            "description": "Service Unavailable - temporarily unable to process requests due to overload, maintenance, or dependency issues (database/authorization server)"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable - a dependency (database, authorization server, ...) is temporarily unavailable, retry after the `Retry-After` seconds",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           }
         },
         "security": [
           {
             "OAuth2ClientCredentials": []
+          },
+          {
+            "BearerAuth": [
+              "sdep_lsa",
+              "sdep_read"
+            ]
           }
         ],
         "summary": "Get all competent authorities",
@@ -1209,12 +1491,23 @@
           "200": {
             "content": {
               "application/json": {
+                "example": {
+                  "count": 42
+                },
                 "schema": {
                   "$ref": "#/components/schemas/CompetentAuthorityCountResponse"
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "Successful Response",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "401": {
             "content": {
@@ -1224,21 +1517,83 @@
                 }
               }
             },
-            "description": "Unauthorized - missing or invalid token"
+            "description": "Unauthorized - missing or invalid token",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "403": {
-            "description": "Forbidden - insufficient permissions"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden - insufficient permissions",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "500": {
-            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "503": {
-            "description": "Service Unavailable - temporarily unable to process requests due to overload, maintenance, or dependency issues (database/authorization server)"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable - a dependency (database, authorization server, ...) is temporarily unavailable, retry after the `Retry-After` seconds",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           }
         },
         "security": [
           {
             "OAuth2ClientCredentials": []
+          },
+          {
+            "BearerAuth": [
+              "sdep_lsa",
+              "sdep_read"
+            ]
           }
         ],
         "summary": "Get competent authorities count (optional, to support pagination)",
@@ -1360,7 +1715,15 @@
                 }
               }
             },
-            "description": "Partial success - some screening results processed, some failed"
+            "description": "Partial success - some screening results processed, some failed",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "201": {
             "content": {
@@ -1439,7 +1802,15 @@
                 }
               }
             },
-            "description": "All screening results processed"
+            "description": "All screening results processed",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "401": {
             "content": {
@@ -1449,10 +1820,33 @@
                 }
               }
             },
-            "description": "Unauthorized - missing or invalid token"
+            "description": "Unauthorized - missing or invalid token",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "403": {
-            "description": "Forbidden - insufficient permissions"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden - insufficient permissions",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "409": {
             "content": {
@@ -1462,7 +1856,15 @@
                 }
               }
             },
-            "description": "Conflict - a concurrent request wrote the same record first (`conflict_error`), retry the request"
+            "description": "Conflict - a concurrent request wrote the same record first (`conflict_error`), retry the request",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "422": {
             "content": {
@@ -1495,18 +1897,65 @@
                 }
               }
             },
-            "description": "All screening results failed"
+            "description": "All screening results failed",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "500": {
-            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "503": {
-            "description": "Service Unavailable - temporarily unable to process requests due to overload, maintenance, or dependency issues (database/authorization server)"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable - a dependency (database, authorization server, ...) is temporarily unavailable, retry after the `Retry-After` seconds",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           }
         },
         "security": [
           {
             "OAuth2ClientCredentials": []
+          },
+          {
+            "BearerAuth": [
+              "sdep_lsa",
+              "sdep_write"
+            ]
           }
         ],
         "summary": "Submit screening results in bulk",
@@ -1706,7 +2155,15 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "Successful Response",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "400": {
             "content": {
@@ -1716,7 +2173,15 @@
                 }
               }
             },
-            "description": "Bad request - invalid query parameters"
+            "description": "Bad request - invalid query parameters",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "401": {
             "content": {
@@ -1726,21 +2191,83 @@
                 }
               }
             },
-            "description": "Unauthorized - missing or invalid token"
+            "description": "Unauthorized - missing or invalid token",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "403": {
-            "description": "Forbidden - insufficient permissions"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden - insufficient permissions",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "500": {
-            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "503": {
-            "description": "Service Unavailable - temporarily unable to process requests due to overload, maintenance, or dependency issues (database/authorization server)"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable - a dependency (database, authorization server, ...) is temporarily unavailable, retry after the `Retry-After` seconds",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           }
         },
         "security": [
           {
             "OAuth2ClientCredentials": []
+          },
+          {
+            "BearerAuth": [
+              "sdep_lsa",
+              "sdep_read"
+            ]
           }
         ],
         "summary": "Get the submitted listings awaiting screening, across all platforms",
@@ -1875,12 +2402,23 @@
           "200": {
             "content": {
               "application/json": {
+                "example": {
+                  "count": 42
+                },
                 "schema": {
                   "$ref": "#/components/schemas/ListingCountResponse"
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "Successful Response",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "400": {
             "content": {
@@ -1890,7 +2428,15 @@
                 }
               }
             },
-            "description": "Bad request - invalid query parameters"
+            "description": "Bad request - invalid query parameters",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "401": {
             "content": {
@@ -1900,21 +2446,83 @@
                 }
               }
             },
-            "description": "Unauthorized - missing or invalid token"
+            "description": "Unauthorized - missing or invalid token",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "403": {
-            "description": "Forbidden - insufficient permissions"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden - insufficient permissions",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "500": {
-            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "503": {
-            "description": "Service Unavailable - temporarily unable to process requests due to overload, maintenance, or dependency issues (database/authorization server)"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable - a dependency (database, authorization server, ...) is temporarily unavailable, retry after the `Retry-After` seconds",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           }
         },
         "security": [
           {
             "OAuth2ClientCredentials": []
+          },
+          {
+            "BearerAuth": [
+              "sdep_lsa",
+              "sdep_read"
+            ]
           }
         ],
         "summary": "Get the count of listings awaiting screening (optional, to support pagination)",
@@ -1979,7 +2587,15 @@
                 }
               }
             },
-            "description": "List of platforms"
+            "description": "List of platforms",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "400": {
             "content": {
@@ -1989,7 +2605,15 @@
                 }
               }
             },
-            "description": "Bad request - invalid query parameters"
+            "description": "Bad request - invalid query parameters",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "401": {
             "content": {
@@ -1999,21 +2623,83 @@
                 }
               }
             },
-            "description": "Unauthorized - missing or invalid token"
+            "description": "Unauthorized - missing or invalid token",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "403": {
-            "description": "Forbidden - insufficient permissions"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden - insufficient permissions",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "500": {
-            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "503": {
-            "description": "Service Unavailable - temporarily unable to process requests due to overload, maintenance, or dependency issues (database/authorization server)"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable - a dependency (database, authorization server, ...) is temporarily unavailable, retry after the `Retry-After` seconds",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           }
         },
         "security": [
           {
             "OAuth2ClientCredentials": []
+          },
+          {
+            "BearerAuth": [
+              "sdep_lsa",
+              "sdep_read"
+            ]
           }
         ],
         "summary": "Get all platforms",
@@ -2030,12 +2716,23 @@
           "200": {
             "content": {
               "application/json": {
+                "example": {
+                  "count": 12
+                },
                 "schema": {
                   "$ref": "#/components/schemas/PlatformCountResponse"
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "Successful Response",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "401": {
             "content": {
@@ -2045,21 +2742,83 @@
                 }
               }
             },
-            "description": "Unauthorized - missing or invalid token"
+            "description": "Unauthorized - missing or invalid token",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "403": {
-            "description": "Forbidden - insufficient permissions"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden - insufficient permissions",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "500": {
-            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           },
           "503": {
-            "description": "Service Unavailable - temporarily unable to process requests due to overload, maintenance, or dependency issues (database/authorization server)"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable - a dependency (database, authorization server, ...) is temporarily unavailable, retry after the `Retry-After` seconds",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
           }
         },
         "security": [
           {
             "OAuth2ClientCredentials": []
+          },
+          {
+            "BearerAuth": [
+              "sdep_lsa",
+              "sdep_read"
+            ]
           }
         ],
         "summary": "Get platforms count (optional, to support pagination)",

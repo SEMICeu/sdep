@@ -15,6 +15,7 @@ from typing import Any
 
 from fastapi import APIRouter, FastAPI
 
+from app.api.common.docs_pages import register_swagger_ui
 from app.api.common.exception_handlers import register_exception_handlers
 from app.api.common.openapi import create_custom_openapi
 from app.api.common.security import (
@@ -26,15 +27,30 @@ from app.api.common.security import (
 )
 from app.api.domain_registry import ApiDomain
 from app.config import settings
+from app.schemas.error import ErrorResponse
 
-COMMON_RESPONSES: dict[int | str, dict[str, Any]] = {
-    500: {
-        "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed"
-    },
-    503: {
-        "description": "Service Unavailable - temporarily unable to process requests due to overload, maintenance, or dependency issues (database/authorization server)"
-    },
-}
+_UNAVAILABLE = "Service Unavailable - a dependency (database, authorization server, ...) is temporarily unavailable"
+
+
+def common_responses(domain: ApiDomain) -> dict[int | str, dict[str, Any]]:
+    """The 500 and 503 of every operation.
+
+    Only a contract that declares `Retry-After` names it, see ApiDomain.declare_headers.
+    """
+    retry = ", retry after the `Retry-After` seconds" if domain.declare_headers else ""
+    return {
+        500: {
+            "model": ErrorResponse,
+            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed",
+        },
+        503: {"model": ErrorResponse, "description": _UNAVAILABLE + retry},
+    }
+
+
+def configure_error_format(app: FastAPI, domain: ApiDomain) -> None:
+    """Register the error handlers, with the malware error type of the contract version."""
+    app.state.malware_detected_type = domain.malware_detected_type
+    register_exception_handlers(app)
 
 
 def create_domain_app(
@@ -47,12 +63,14 @@ def create_domain_app(
         contact=settings.api_contact,
         root_path=domain.root_path,
         redirect_slashes=domain.redirect_slashes,
+        docs_url=None,
         redoc_url=None,
-        responses=COMMON_RESPONSES,
+        responses=common_responses(domain),
     )
 
-    app.openapi = create_custom_openapi(app)
-    register_exception_handlers(app)
+    app.openapi = create_custom_openapi(app, domain)
+    configure_error_format(app, domain)
+    register_swagger_ui(app)
 
     for router in routers:
         app.include_router(router)

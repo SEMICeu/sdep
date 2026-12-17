@@ -4,11 +4,14 @@ Tests XSS protection, output encoding, and OWASP security headers compliance.
 """
 
 import re
+from html.parser import HTMLParser
 
 import pytest
 from app.api.domain_registry import API_DOMAINS
 from app.config import settings
 from app.main import app
+from app.security.headers import SecurityHeadersMiddleware
+from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
 
@@ -75,19 +78,6 @@ class TestSecurityHeadersMiddleware:
             assert "geolocation=()" in permissions
             assert "microphone=()" in permissions
             assert "camera=()" in permissions
-
-    async def test_csp_allows_swagger_ui_cdn_on_docs(self):
-        """Test that CSP on Swagger docs paths allows CDN resources."""
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://test") as client:
-            response = await client.get("/api/auth/v1/docs")
-
-            csp = response.headers["Content-Security-Policy"]
-
-            assert "https://cdn.jsdelivr.net" in csp
-            assert "script-src" in csp and "cdn.jsdelivr.net" in csp
-            assert "style-src" in csp and "cdn.jsdelivr.net" in csp
-            assert "font-src" in csp and "cdn.jsdelivr.net" in csp
 
     async def test_csp_blocks_unsafe_eval(self):
         """Test that CSP does not allow unsafe-eval (XSS protection)."""
@@ -302,61 +292,71 @@ class TestOWASPSecurityHeaders:
             assert response.headers["Cross-Origin-Resource-Policy"] == "same-origin"
 
 
+DOCS_PATHS = [
+    "/api/docs",
+    "/api/ping/docs",
+    *(domain.docs_path for domain in API_DOMAINS),
+]
+
+
+class _PageParser(HTMLParser):
+    """Collect what a page loads, and whether it holds inline code."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.loaded: list[str] = []
+        self.inline: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        values = dict(attrs)
+        if tag == "script" and values.get("src"):
+            self.loaded.append(values["src"] or "")
+        elif tag == "link":
+            self.loaded.append(values.get("href") or "")
+        elif tag in {"script", "style"}:
+            self.inline.append(tag)
+        self.inline += [
+            name for name in values if name == "style" or name.startswith("on")
+        ]
+
+
 @pytest.mark.asyncio
-class TestRouteSpecificCSP:
-    """Tests for route-specific Content-Security-Policy."""
+class TestStrictCSP:
+    """One strict Content-Security-Policy for every path, docs pages included."""
 
-    async def test_csp_strict_on_root(self):
-        """Root URL has strict CSP — no 'unsafe-inline', no CDN."""
+    @pytest.mark.parametrize("path", ["/", "/api/ping", *DOCS_PATHS])
+    async def test_csp_allows_only_own_files(self, path):
+        """No inline code and no other host, e.g. a CDN."""
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
-            response = await client.get("/")
+            response = await client.get(path)
 
-            csp = response.headers["Content-Security-Policy"]
-            assert "'unsafe-inline'" not in csp
-            assert "cdn.jsdelivr.net" not in csp
+        csp = response.headers["Content-Security-Policy"]
+        assert "'unsafe-inline'" not in csp
+        assert "script-src 'self';" in csp
+        assert "style-src 'self';" in csp
+        assert "http" not in csp
 
-    async def test_csp_strict_on_api_endpoints(self):
-        """API endpoints have strict CSP — no 'unsafe-inline', no CDN."""
+    @pytest.mark.parametrize("path", DOCS_PATHS)
+    async def test_docs_page_works_under_the_strict_csp(self, path):
+        """The page has no inline code, and SDEP itself serves every file it loads."""
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
-            response = await client.get("/api/ping")
+            page = _PageParser()
+            page.feed((await client.get(path)).text)
 
-            csp = response.headers["Content-Security-Policy"]
-            assert "'unsafe-inline'" not in csp
-            assert "cdn.jsdelivr.net" not in csp
+            assert page.inline == []
+            assert page.loaded
+            for url in page.loaded:
+                assert url.startswith("/api/static/")
+                assert (await client.get(url)).status_code == 200, url
 
-    async def test_csp_landing_allows_inline_style_only(self):
-        """Docs landing page allows 'unsafe-inline' in style-src only."""
+    @pytest.mark.parametrize("path", ["/docs", "/redoc"])
+    async def test_root_app_has_no_default_docs_page(self, path):
+        """The default pages of FastAPI load their files from a CDN."""
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
-            response = await client.get("/api/docs")
-
-            csp = response.headers["Content-Security-Policy"]
-
-            # style-src should allow unsafe-inline (for the inline <style>)
-            for directive in csp.split(";"):
-                if "style-src" in directive:
-                    assert "'unsafe-inline'" in directive
-                elif "script-src" in directive:
-                    assert "'unsafe-inline'" not in directive
-
-            # No CDN needed on landing page
-            assert "cdn.jsdelivr.net" not in csp
-
-    async def test_csp_relaxed_on_swagger_docs(self):
-        """Swagger UI docs pages have relaxed CSP with CDN and 'unsafe-inline'."""
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://test") as client:
-            for path in [
-                *(domain.docs_path for domain in API_DOMAINS),
-                "/api/ping/docs",
-            ]:
-                response = await client.get(path)
-
-                csp = response.headers["Content-Security-Policy"]
-                assert "'unsafe-inline'" in csp, f"Missing 'unsafe-inline' on {path}"
-                assert "cdn.jsdelivr.net" in csp, f"Missing CDN on {path}"
+            assert (await client.get(path)).status_code == 404
 
     async def test_csp_common_directives_on_all_paths(self):
         """All paths share the same base security directives."""
@@ -375,3 +375,44 @@ class TestRouteSpecificCSP:
                 assert "object-src 'none'" in csp, f"Missing object-src on {path}"
                 assert "base-uri 'self'" in csp, f"Missing base-uri on {path}"
                 assert "form-action 'self'" in csp, f"Missing form-action on {path}"
+
+
+@pytest.mark.asyncio
+async def test_unexpected_error_keeps_the_security_headers():
+    """A 500 from outside the API domains gets the same headers as every response."""
+    failing_app = FastAPI()
+    failing_app.add_middleware(
+        SecurityHeadersMiddleware, enable_csp=True, csp_policy="default-src 'self'"
+    )
+
+    @failing_app.get("/fail")
+    async def fail():
+        raise RuntimeError("secret detail")
+
+    async with AsyncClient(
+        transport=ASGITransport(app=failing_app), base_url="http://test"
+    ) as client:
+        response = await client.get("/fail")
+
+    assert response.status_code == 500
+    assert response.headers["Content-Security-Policy"] == "default-src 'self'"
+    assert response.headers["X-Frame-Options"] == "DENY"
+    assert response.json()["detail"][0]["type"] == "internal_error"
+    assert "secret detail" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_browser_checks_docs_files_on_every_visit():
+    """An old start script must not stay in the browser after an update."""
+    path = "/api/static/swagger-ui-init.js"
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        first = await client.get(path)
+        second = await client.get(
+            path, headers={"If-None-Match": first.headers["ETag"]}
+        )
+
+    assert first.status_code == 200
+    assert first.headers["Cache-Control"] == "no-cache"
+    assert second.status_code == 304

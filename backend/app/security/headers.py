@@ -7,14 +7,11 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import ASGIApp
 
 from app.api.domain_registry import API_DOMAINS
+from app.exceptions.handlers import general_exception_handler
 
 # Every domain gets no-cache headers, e.g. "/api/str/" for "/api/str/v2".
 SENSITIVE_PREFIXES = tuple(
     sorted({domain.root_path.rsplit("/", 1)[0] + "/" for domain in API_DOMAINS})
-)
-# Swagger UI pages get the relaxed docs CSP: every domain version, plus ping.
-SWAGGER_DOCS_PATHS = frozenset(
-    {"/api/ping/docs"} | {domain.docs_path for domain in API_DOMAINS}
 )
 
 
@@ -39,8 +36,6 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         hsts_max_age: int = 31536000,
         enable_csp: bool = False,
         csp_policy: str | None = None,
-        csp_policy_landing: str | None = None,
-        csp_policy_docs: str | None = None,
         api_version: str | None = None,
     ):
         super().__init__(app)
@@ -49,12 +44,14 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         self.hsts_max_age = hsts_max_age
         self.enable_csp = enable_csp
         self.csp_policy = csp_policy
-        self.csp_policy_landing = csp_policy_landing
-        self.csp_policy_docs = csp_policy_docs
 
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
         """Add security headers to the response."""
-        response = await call_next(request)
+        try:
+            response = await call_next(request)
+        except Exception as exc:
+            # Otherwise Starlette answers outside this middleware, without the headers
+            response = await general_exception_handler(request, exc)
 
         # Full semantic version of the release on every response (NLgov
         # `/core/version-header`); the contract major stays in the path.
@@ -106,27 +103,11 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
                 f"max-age={self.hsts_max_age}; includeSubDomains; preload"
             )
 
-        # Content-Security-Policy — route-specific to keep the strict policy
-        # on paths that internet.nl tests (root, API endpoints) while allowing
-        # 'unsafe-inline' only on Swagger UI docs pages that require it.
-        if self.enable_csp:
-            path = request.url.path
-            if self._is_swagger_docs_endpoint(path):
-                policy = self.csp_policy_docs
-            elif self._is_docs_landing_endpoint(path):
-                policy = self.csp_policy_landing
-            else:
-                policy = self.csp_policy
-            if policy:
-                response.headers["Content-Security-Policy"] = policy
+        # Content-Security-Policy - one strict policy for every path, see main.py
+        if self.enable_csp and self.csp_policy:
+            response.headers["Content-Security-Policy"] = self.csp_policy
 
         return response
 
     def _is_sensitive_endpoint(self, path: str) -> bool:
         return path.startswith(SENSITIVE_PREFIXES)
-
-    def _is_swagger_docs_endpoint(self, path: str) -> bool:
-        return path in SWAGGER_DOCS_PATHS
-
-    def _is_docs_landing_endpoint(self, path: str) -> bool:
-        return path == "/api/docs"

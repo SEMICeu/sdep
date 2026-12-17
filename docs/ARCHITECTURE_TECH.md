@@ -109,6 +109,7 @@ sdep-app/
 │   │   │   │   ├── area_examples.py                             # Shared OpenAPI text and examples for the all-areas list
 │   │   │   │   ├── auth_dependencies.py                         # Shared auth/role dependencies
 │   │   │   │   ├── bulk_json.py                                 # HTTP status mapping of every bulk result
+│   │   │   │   ├── docs_pages.py                                # Swagger UI pages and static files
 │   │   │   │   ├── exception_handlers.py
 │   │   │   │   ├── filename.py                                  # Download filename sanitization
 │   │   │   │   ├── listing_examples.py                          # Shared OpenAPI listing examples and field text
@@ -124,10 +125,12 @@ sdep-app/
 │   │   │   └── domains/                                         # Per-domain versioned sub-apps
 │   │   │       ├── ama/
 │   │   │       │   ├── v1.py                                    # AMA domain sub-app
+│   │   │       │   ├── v2.py                                    # AMA domain sub-app v2 (v1 routers, v2 error and role rules)
 │   │   │       │   └── routers/
 │   │   │       │       └── activities_v1.py                     # AMA activity endpoints (read-only, as STA)
 │   │   │       ├── auth/
-│   │   │       │   └── v1.py                                    # Auth domain sub-app
+│   │   │       │   ├── v1.py                                    # Auth domain sub-app v1
+│   │   │       │   └── v2.py                                    # Auth domain sub-app v2 (kid required)
 │   │   │       ├── ca/
 │   │   │       │   ├── v1.py                                    # CA domain sub-app v1
 │   │   │       │   ├── v2.py                                    # CA domain sub-app v2 (with listings)
@@ -185,6 +188,7 @@ sdep-app/
 │   │   │   ├── business.py                                      # Business logic exceptions
 │   │   │   ├── handlers.py                                      # Exception handlers
 │   │   │   ├── infrastructure.py                                # Infrastructure exceptions (DB, auth server)
+│   │   │   ├── rendering.py                                     # Error body (ErrorResponse), Retry-After on 503
 │   │   │   └── validation.py                                    # Validation exceptions
 │   │   ├── models/                                              # SQLAlchemy ORM models
 │   │   │   ├── activity.py
@@ -214,9 +218,11 @@ sdep-app/
 │   │   ├── security/                                            # Security utilities
 │   │   │   ├── audit.py                                         # Audit logging middleware
 │   │   │   ├── audit_retention.py                               # Background audit log cleanup
+│   │   │   ├── bearer_required.py                               # Bearer header check, before the body is read
 │   │   │   ├── headers.py                                       # Security headers
 │   │   │   ├── malware_scan.py                                  # ClamAV malware scanning
-│   │   │   └── upload_size.py                                   # Upload size limit, before the body is parsed
+│   │   │   ├── upload_size.py                                   # Upload size limit, before the body is parsed
+│   │   │   └── zip_check.py                                     # Refuses a zip that ClamAV cannot check completely
 │   │   ├── services/                                            # Business logic layer
 │   │   │   ├── activity.py
 │   │   │   ├── activity_bulk.py
@@ -229,6 +235,7 @@ sdep-app/
 │   │   │   ├── listing_bulk_common.py                           # Shared steps of the three listing bulk services
 │   │   │   ├── listing_screening_bulk.py
 │   │   │   └── platform.py                                      # Platform resolution for STR writes, platform reads
+│   │   ├── static/                                              # Swagger UI files and style sheets, served by SDEP itself
 │   │   ├── config.py                                            # Application configuration
 │   │   ├── enums.py                                             # Shared enumerations (Regulation, ListingStatus, ListingFlag, ActivityStatus)
 │   │   └── main.py                                              # Application entry point
@@ -249,7 +256,9 @@ sdep-app/
 │   │   ├── services/                                            # Service layer tests
 │   │   ├── conftest.py                                          # pytest configuration
 │   │   ├── test_app_misc.py                                     # Root app, lifespan and landing page
+│   │   ├── test_bulk_item_error_loc.py                          # Every bulk item error names its field (loc)
 │   │   ├── test_exception_handlers.py                           # Exception handler mapping
+│   │   ├── test_error_types.py                                  # Every error type in the code is listed in Error.Detail
 │   │   ├── test_failure_message_summary.py                      # Terminal failure summary hook
 │   │   ├── test_filename.py                                     # Download filename sanitization
 │   │   ├── test_low_level_helpers.py                            # Small helpers across layers
@@ -281,6 +290,7 @@ sdep-app/
 │   ├── test_client_id_regex.py                                  # Test client ID regex validation
 │   ├── test_cve_ids.py                                          # Guard against corrupted (year-rewritten) CVE ids
 │   ├── test_health_ping.py                                      # Health check tests
+│   ├── test_malware_upload.py                                   # Test the malware scan through an area upload
 │   ├── test_postgres_check_constraints.py                       # Test database check constraints
 │   ├── test_reference_data.py                                   # Test platforms, competent authorities and areas reads
 │   ├── test_lma_listings.py                                     # Test LMA listing endpoints
@@ -311,6 +321,8 @@ sdep-app/
 │   ├── clean-app.sql                                            # Database cleanup
 │   ├── clean-testrun.sql                                        # Test run cleanup
 │   ├── count-app.sql                                            # Row count queries
+│   ├── delete-activities.sql                                    # Delete the activities of a platform (make postgres-activities-delete)
+│   ├── diff-activity.sql                                        # Differences between the versions of an activity (make postgres-activities-diff)
 │   ├── init-keycloak.sql                                        # Keycloak database setup
 │   └── init-app.sql                                             # SDEP database setup
 │
@@ -365,6 +377,7 @@ sdep-app/
 │   ├── check_dead_links.py                                      # Check Markdown links and anchors (make dod)
 │   ├── check_docs_consistency.py                                # Routes, columns, roles, domain names and test scripts against the docs (make dod)
 │   ├── check_forbidden_references.sh                            # Public-tree gate: no private paths, deployment repo or issue numbers named (make dod, mirror sync)
+│   ├── confirm.sh                                               # Show the context and ask to proceed, before a destructive target
 │   ├── create-client-signed-jwt.py                              # Create a client-signed JWT assertion (portable, standalone)
 │   ├── generate-eicar-zip.sh                                    # Generate EICAR test archive (malware scan test)
 │   ├── generate-keycloak-machine-clients.py                     # Generate client-signed JWT test clients (CA, STR, STA, LSA, LMA, AMA)
@@ -1305,7 +1318,12 @@ The JWT token's `client_id` claim is stored separately in the private `client_id
 | `POST /api/str/v2/activities/bulk`               | `str/activities_bulk_v2.py`               | `client_id`                  | `competentAuthorityId`, `platformId` |
 | `GET /api/sta/v1/activities`                     | `sta/activities_v1.py`                    | none (roles only, unscoped)  | `competentAuthorityId`, `platformId` |
 | `GET /api/sta/v1/activities/count`               | `sta/activities_v1.py`                    | none (roles only, unscoped)  | n/a                                  |
+| `GET /api/sta/v2/activities`                     | `sta/activities_v1.py`                    | none (roles only, unscoped)  | `competentAuthorityId`, `platformId` |
+| `GET /api/sta/v2/activities/count`               | `sta/activities_v1.py`                    | none (roles only, unscoped)  | n/a                                  |
 | `GET /api/ama/v1/activities`                     | `ama/activities_v1.py`                    | none (roles only, unscoped)  | `competentAuthorityId`, `platformId` |
+| `GET /api/ama/v1/activities/count`               | `ama/activities_v1.py`                    | none (roles only, unscoped)  | n/a                                  |
+| `GET /api/ama/v2/activities`                     | `ama/activities_v1.py`                    | none (roles only, unscoped)  | `competentAuthorityId`, `platformId` |
+| `GET /api/ama/v2/activities/count`               | `ama/activities_v1.py`                    | none (roles only, unscoped)  | n/a                                  |
 
 The private `client_id` is never serialized in public API responses, OpenAPI examples, or public documentation as an owner ID.
 

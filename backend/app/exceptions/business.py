@@ -1,12 +1,24 @@
 """Business logic exceptions."""
 
+from typing import Any
+
 from .base import SDEPError
 
 
 class ApplicationValidationError(SDEPError):
-    """Raised when business logic validation fails."""
+    """Raised when business logic validation fails.
 
-    pass
+    `loc` names the field to fix, e.g. ["body", "areaId"], so the error is not `loc: null`.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        details: dict[str, Any] | None = None,
+        loc: list[str | int] | None = None,
+    ) -> None:
+        super().__init__(message, details)
+        self.loc = loc
 
 
 class ResourceNotFoundError(SDEPError):
@@ -33,3 +45,25 @@ class InvalidOperationError(ApplicationValidationError):
     """
 
     pass
+
+
+class MalwareDetectedError(SDEPError):
+    """Raised when the malware scanner finds malicious content in an upload."""
+
+    pass
+
+
+class FieldValidationError(SDEPError):
+    """Raised when a request field fails a check that the code runs after parsing.
+
+    Answered like a Pydantic field error (422, `validation_error`, with `loc`), e.g. an
+    upload that is not a complete zip: `loc` ["body", "file"]. `status_code` 400 for a
+    check that OAuth 2.0 answers with 400 (RFC 6749, section 5.2), e.g. `grant_type`.
+    """
+
+    def __init__(
+        self, message: str, loc: list[str | int], status_code: int = 422
+    ) -> None:
+        super().__init__(message)
+        self.loc = loc
+        self.status_code = status_code

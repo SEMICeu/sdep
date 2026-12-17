@@ -1,8 +1,11 @@
+# check=skip=InvalidDefaultArgInFrom
 # Pre-built (optimized) Keycloak image for the local/test stack.
 #
 # Plain `kc.sh start` re-runs the Quarkus augmentation on every container start when
 # build-time options (db, cache) differ from the stock image: ~2 min per start. Baking
 # them in here and starting with `--optimized` skips that.
+# No default: .env is the single source (see docker-compose.yml), a build without
+# KC_VERSION fails. The check directive on line 1 silences the matching warning.
 ARG KC_VERSION
 FROM quay.io/keycloak/keycloak:${KC_VERSION}
 

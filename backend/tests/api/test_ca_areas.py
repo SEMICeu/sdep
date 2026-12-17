@@ -342,6 +342,60 @@ class TestCAAreaAPI:
             "File is not a valid ZIP archive: mismatch in the identifying first bytes (the magic bytes)."
         )
 
+    async def test_post_area_rejects_cut_off_zip(
+        self, async_session: AsyncSession, setup_overrides
+    ):
+        """Test POST /ca/areas rejects a zip with valid magic bytes but no archive index."""
+        cut_off = ZIP[
+            : len(ZIP) // 2
+        ]  # Keeps PK\x03\x04, drops the end-of-archive record
+        assert cut_off.startswith(b"PK\x03\x04")
+        async with AsyncClient(
+            transport=ASGITransport(app=app_ca_v1), base_url="http://test"
+        ) as client:
+            response = await client.post(
+                "/areas",
+                files={"file": ("Area.zip", cut_off, "application/zip")},
+                headers={"Authorization": "Bearer test_token"},
+            )
+
+        assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+        assert response.json()["detail"][0]["msg"] == (
+            "File is not a valid ZIP archive: the archive structure is incomplete or damaged."
+        )
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            b"not-a-zip",
+            ZIP[: len(ZIP) // 2],
+            zip_named("prefix" + ZIP.decode("latin-1")),
+        ],
+        ids=["no-magic-bytes", "cut-off", "hidden-zip"],
+    )
+    async def test_post_area_skips_malware_scan_for_invalid_zip(
+        self, async_session: AsyncSession, setup_overrides, monkeypatch, payload
+    ):
+        """Test POST /ca/areas refuses an invalid zip before it calls the malware scanner."""
+        calls: list[bytes] = []
+
+        async def counting_scan(filedata: bytes) -> ScanResult:
+            calls.append(filedata)
+            return ScanResult(passed_malware_scan=True, message="mocked clean file")
+
+        monkeypatch.setattr(ca_areas, "scan_file_for_malware", counting_scan)
+        async with AsyncClient(
+            transport=ASGITransport(app=app_ca_v1), base_url="http://test"
+        ) as client:
+            response = await client.post(
+                "/areas",
+                files={"file": ("Area.zip", payload, "application/zip")},
+                headers={"Authorization": "Bearer test_token"},
+            )
+
+        assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+        assert calls == []
+
     async def test_post_area_sanitizes_path_in_filename(
         self, async_session: AsyncSession, setup_overrides
     ):

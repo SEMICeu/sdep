@@ -533,6 +533,16 @@
       },
       "ErrorDetail": {
         "description": "Detail of a single error.",
+        "examples": [
+          {
+            "loc": [
+              "body",
+              "areaId"
+            ],
+            "msg": "Field required",
+            "type": "missing"
+          }
+        ],
         "properties": {
           "loc": {
             "anyOf": [
@@ -562,7 +572,7 @@
             "type": "string"
           },
           "type": {
-            "description": "Error type identifier",
+            "description": "Error type. One of these codes, or the Pydantic type of a field error (e.g. `missing`, `string_too_short`):\n\n- `authentication_error`: 401, the token is missing, invalid or expired\n- `authorization_error`: 403, the token lacks a required role\n- `not_found_error`: 404, the resource does not exist, or is not yours\n- `validation_error`: Invalid input, e.g. a query parameter or an upload\n- `business_logic_error`: A business rule is violated, e.g. an id of the wrong form\n- `regulation_error`: The area is not regulated for this kind of record\n- `duplicate_error`: 409, the id belongs to another owner, do not retry\n- `conflict_error`: 409, a concurrent request wrote the record first, retry\n- `service_unavailable`: 503, a dependency is down, retry later\n- `internal_error`: 500, an unexpected error\n- `server_error`: 5xx from an HTTP exception\n- `malware_detected`: 400, the upload may contain malware (v2)",
             "title": "Type",
             "type": "string"
           }
@@ -576,6 +586,16 @@
       },
       "ErrorResponse": {
         "description": "Standardized error response format.",
+        "examples": [
+          {
+            "detail": [
+              {
+                "msg": "Area with areaId '00000000-0000-0000-0000-000000000000' not found",
+                "type": "not_found_error"
+              }
+            ]
+          }
+        ],
         "properties": {
           "detail": {
             "description": "List of error details",
@@ -705,7 +725,7 @@
       "name": "Nationaal Coordinator SDEP",
       "url": "https://minvro.nl/"
     },
-    "description": "Read-only endpoints for the statistics authority to view all registered activity data, platforms, competent authorities and areas. Status: stable. Superseded by STA v2 (alpha).",
+    "description": "Read-only endpoints for the statistics authority to view all registered activity data, platforms, competent authorities and areas.\n\nStatus: stable.\n\nSuperseded by [STA v2](../v2/docs) (alpha).",
     "title": "SDEP - Statistics Authority (STA) API",
     "version": "<frozen-version>"
   },
@@ -933,13 +953,34 @@
             "description": "Unauthorized - missing or invalid token"
           },
           "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
             "description": "Forbidden - insufficient permissions"
           },
           "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
             "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed"
           },
           "503": {
-            "description": "Service Unavailable - temporarily unable to process requests due to overload, maintenance, or dependency issues (database/authorization server)"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable - a dependency (database, authorization server, ...) is temporarily unavailable"
           }
         },
         "security": [
@@ -1079,12 +1120,25 @@
           "200": {
             "content": {
               "application/json": {
+                "example": {
+                  "count": 42
+                },
                 "schema": {
                   "$ref": "#/components/schemas/ActivityCountResponse"
                 }
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request - invalid query or path parameter"
           },
           "401": {
             "content": {
@@ -1097,13 +1151,34 @@
             "description": "Unauthorized - missing or invalid token"
           },
           "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
             "description": "Forbidden - insufficient permissions"
           },
           "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
             "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed"
           },
           "503": {
-            "description": "Service Unavailable - temporarily unable to process requests due to overload, maintenance, or dependency issues (database/authorization server)"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable - a dependency (database, authorization server, ...) is temporarily unavailable"
           }
         },
         "security": [
@@ -1209,13 +1284,34 @@
             "description": "Unauthorized - missing or invalid token"
           },
           "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
             "description": "Forbidden - insufficient permissions"
           },
           "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
             "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed"
           },
           "503": {
-            "description": "Service Unavailable - temporarily unable to process requests due to overload, maintenance, or dependency issues (database/authorization server)"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable - a dependency (database, authorization server, ...) is temporarily unavailable"
           }
         },
         "security": [
@@ -1237,6 +1333,9 @@
           "200": {
             "content": {
               "application/json": {
+                "example": {
+                  "count": 42
+                },
                 "schema": {
                   "$ref": "#/components/schemas/AreaCountResponse"
                 }
@@ -1255,13 +1354,34 @@
             "description": "Unauthorized - missing or invalid token"
           },
           "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
             "description": "Forbidden - insufficient permissions"
           },
           "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
             "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed"
           },
           "503": {
-            "description": "Service Unavailable - temporarily unable to process requests due to overload, maintenance, or dependency issues (database/authorization server)"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable - a dependency (database, authorization server, ...) is temporarily unavailable"
           }
         },
         "security": [
@@ -1354,13 +1474,34 @@
             "description": "Unauthorized - missing or invalid token"
           },
           "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
             "description": "Forbidden - insufficient permissions"
           },
           "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
             "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed"
           },
           "503": {
-            "description": "Service Unavailable - temporarily unable to process requests due to overload, maintenance, or dependency issues (database/authorization server)"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable - a dependency (database, authorization server, ...) is temporarily unavailable"
           }
         },
         "security": [
@@ -1382,6 +1523,9 @@
           "200": {
             "content": {
               "application/json": {
+                "example": {
+                  "count": 42
+                },
                 "schema": {
                   "$ref": "#/components/schemas/CompetentAuthorityCountResponse"
                 }
@@ -1400,13 +1544,34 @@
             "description": "Unauthorized - missing or invalid token"
           },
           "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
             "description": "Forbidden - insufficient permissions"
           },
           "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
             "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed"
           },
           "503": {
-            "description": "Service Unavailable - temporarily unable to process requests due to overload, maintenance, or dependency issues (database/authorization server)"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable - a dependency (database, authorization server, ...) is temporarily unavailable"
           }
         },
         "security": [
@@ -1499,13 +1664,34 @@
             "description": "Unauthorized - missing or invalid token"
           },
           "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
             "description": "Forbidden - insufficient permissions"
           },
           "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
             "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed"
           },
           "503": {
-            "description": "Service Unavailable - temporarily unable to process requests due to overload, maintenance, or dependency issues (database/authorization server)"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable - a dependency (database, authorization server, ...) is temporarily unavailable"
           }
         },
         "security": [
@@ -1527,6 +1713,9 @@
           "200": {
             "content": {
               "application/json": {
+                "example": {
+                  "count": 12
+                },
                 "schema": {
                   "$ref": "#/components/schemas/PlatformCountResponse"
                 }
@@ -1545,13 +1734,34 @@
             "description": "Unauthorized - missing or invalid token"
           },
           "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
             "description": "Forbidden - insufficient permissions"
           },
           "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
             "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed"
           },
           "503": {
-            "description": "Service Unavailable - temporarily unable to process requests due to overload, maintenance, or dependency issues (database/authorization server)"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable - a dependency (database, authorization server, ...) is temporarily unavailable"
           }
         },
         "security": [

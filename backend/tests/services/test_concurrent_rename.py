@@ -25,7 +25,10 @@ pytestmark = pytest.mark.database
 
 def _sessions(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
     if engine.dialect.name != "postgresql":
-        pytest.skip("Row locks need PostgreSQL (set DATABASE_URL)")
+        pytest.skip(
+            "Row locks need PostgreSQL, skipped on SQLite, "
+            "run by make test-migrations (or set DATABASE_URL)"
+        )
     return async_sessionmaker(engine, expire_on_commit=False)
 
 

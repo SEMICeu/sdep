@@ -2,16 +2,20 @@
 
 import base64
 import binascii
+from typing import Annotated
 
 import httpx
+import jwt
 from fastapi import APIRouter, Form, HTTPException, Request, status
 
 from app.config import settings
+from app.exceptions.business import FieldValidationError
 from app.exceptions.infrastructure import AuthorizationServerOperationalError
 from app.schemas.auth import TokenResponse
 from app.schemas.error import ErrorResponse
 
 router = APIRouter(tags=["auth"])
+router_v2 = APIRouter(tags=["auth"])
 
 
 def _build_token_response(response: httpx.Response) -> TokenResponse:
@@ -47,44 +51,157 @@ def _build_token_response(response: httpx.Response) -> TokenResponse:
     )
 
 
+_TOKEN_DESCRIPTION = (
+    "Token endpoint for machine-to-machine authentication using OAuth 2.0 Client "
+    "Credentials Grant. Supports HTTP Basic Authentication or form parameters "
+    "(client_id/client_secret), and client-signed JWT (client_id/client_signed_jwt).\n\n"
+    "Send one of these two sets of credentials, not both:\n\n"
+    "- Client secret: `client_id` and `client_secret`, as form fields or as HTTP Basic "
+    "Authentication (off in production)\n"
+    "- Client-signed JWT: `client_id` and `client_signed_jwt`"
+)
+
+_UNAUTHORIZED_RESPONSE = {
+    "model": ErrorResponse,
+    "description": "Unauthorized - authentication failed",
+}
+
+# Swagger examples: readable placeholders instead of "string"
+ClientIdForm = Annotated[
+    str | None,
+    Form(description="Client ID for M2M authentication", examples=["my-client-id"]),
+]
+# writeOnly: a secret is sent, never returned
+ClientSecretForm = Annotated[
+    str | None,
+    Form(
+        description="Client secret for M2M authentication",
+        examples=["my-client-secret"],
+        json_schema_extra={"writeOnly": True},
+    ),
+]
+ClientSignedJwtForm = Annotated[
+    str | None,
+    Form(
+        description="Client-signed JWT for M2M authentication",
+        examples=["my-client-signed-jwt"],
+    ),
+]
+# v1 accepts any value or none, and always asks Keycloak for client_credentials
+GrantTypeForm = Annotated[
+    str | None,
+    Form(
+        description="OAuth2 grant type. Ignored: SDEP always uses `client_credentials`",
+        examples=["client_credentials"],
+    ),
+]
+# v2 requires the one grant type that SDEP supports (RFC 6749, section 4.4). Optional in
+# the form, so the route checks it and answers 400 as OAuth 2.0 asks (section 5.2).
+GrantTypeV2Form = Annotated[
+    str | None,
+    Form(
+        description="OAuth2 grant type, always `client_credentials`",
+        examples=["client_credentials"],
+        # enum next to const: more generators support enum
+        json_schema_extra={"enum": ["client_credentials"]},
+    ),
+]
+
+
 @router.post(
     "/token",
     response_model=TokenResponse,
     summary="Get access token (JWT bearer)",
-    description="Token endpoint for machine-to-machine authentication using OAuth 2.0 Client Credentials Grant. Supports HTTP Basic Authentication or form parameters (client_id/client_secret), and client-signed JWT (client_id/client_signed_jwt).",
+    description=_TOKEN_DESCRIPTION,
     operation_id="post_auth_token",
     responses={
         "400": {
             "model": ErrorResponse,
             "description": "Bad Request - missing client credentials",
         },
-        "401": {
-            "model": ErrorResponse,
-            "description": "Unauthorized - authentication failed",
-        },
+        "401": _UNAUTHORIZED_RESPONSE,
     },
 )
 async def post_auth_token(
     request: Request,
-    # Swagger examples: readable placeholders instead of "string"
-    client_id: str | None = Form(
-        None, description="Client ID for M2M authentication", examples=["my-client-id"]
+    client_id: ClientIdForm = None,
+    client_secret: ClientSecretForm = None,
+    client_signed_jwt: ClientSignedJwtForm = None,
+    grant_type: GrantTypeForm = None,
+) -> TokenResponse:
+    """Issue a JWT bearer token (Auth v1), see ``_issue_token``."""
+    return await _issue_token(
+        request, client_id, client_secret, client_signed_jwt, require_kid=False
+    )
+
+
+@router_v2.post(
+    "/token",
+    response_model=TokenResponse,
+    summary="Get access token (JWT bearer)",
+    description=(
+        f"{_TOKEN_DESCRIPTION} A client-signed JWT must carry a `kid` (key ID) in "
+        "its header."
     ),
-    client_secret: str | None = Form(
-        None,
-        description="Client secret for M2M authentication",
-        examples=["my-client-secret"],
-    ),
-    client_signed_jwt: str | None = Form(
-        None,
-        description="Client-signed JWT for M2M authentication",
-        examples=["my-client-signed-jwt"],
-    ),
-    grant_type: str | None = Form(
-        None,
-        description="OAuth2 grant type (client_credentials)",
-        examples=["client_credentials"],
-    ),
+    operation_id="postAuthTokenV2",
+    responses={
+        "400": {
+            "model": ErrorResponse,
+            "description": (
+                "Bad Request - `grant_type` missing or not `client_credentials`, "
+                "missing client credentials, or a client-signed JWT without `kid` "
+                "in its header"
+            ),
+        },
+        "401": _UNAUTHORIZED_RESPONSE,
+    },
+)
+async def post_auth_token_v2(
+    request: Request,
+    grant_type: GrantTypeV2Form = None,  # Checked below, 400
+    client_id: ClientIdForm = None,
+    client_secret: ClientSecretForm = None,
+    client_signed_jwt: ClientSignedJwtForm = None,
+) -> TokenResponse:
+    """Issue a JWT bearer token (Auth v2): as v1, and a client-signed JWT needs a ``kid``."""
+    if grant_type != "client_credentials":
+        raise FieldValidationError(
+            "grant_type must be client_credentials",
+            loc=["body", "grant_type"],
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+    return await _issue_token(
+        request, client_id, client_secret, client_signed_jwt, require_kid=True
+    )
+
+
+def _require_kid(client_signed_jwt: str) -> None:
+    """Reject a client-signed JWT whose header has no ``kid`` (HTTP 400).
+
+    Checks presence only: Keycloak matches the value to the client's key, and rejects
+    an unknown ``kid``. An undecodable JWT is left to Keycloak as well.
+    """
+    try:
+        kid = jwt.get_unverified_header(client_signed_jwt).get("kid")
+    except jwt.DecodeError:
+        return
+    except jwt.InvalidTokenError:
+        kid = None  # PyJWT rejects a kid that is not a string
+
+    if not isinstance(kid, str) or not kid.strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="kid (key ID) is required in the client-signed JWT header",
+        )
+
+
+async def _issue_token(
+    request: Request,
+    client_id: str | None,
+    client_secret: str | None,
+    client_signed_jwt: str | None,
+    *,
+    require_kid: bool,
 ) -> TokenResponse:
     """Issue a JWT bearer token for M2M authentication by forwarding the request to Keycloak
 
@@ -146,6 +263,9 @@ async def post_auth_token(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Client secret token authentication is disabled; use client-signed JWT authentication",
         )
+
+    if require_kid and has_client_signed_jwt_credentials:
+        _require_kid(client_signed_jwt)
 
     # Check if Keycloak URL is configured
     if not settings.KC_BASE_URL:

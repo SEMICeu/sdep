@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from fastapi import HTTPException, Request, status
 from fastapi.responses import JSONResponse
 
+from app.exceptions.rendering import error_json_response, uses_malware_detected_type
 from app.schemas.error import ErrorDetail, ErrorResponse
 
 if TYPE_CHECKING:
@@ -22,6 +23,8 @@ if TYPE_CHECKING:
     )
     from app.exceptions.business import (
         ApplicationValidationError,
+        FieldValidationError,
+        MalwareDetectedError,
         ResourceNotFoundError,
     )
     from app.exceptions.infrastructure import (
@@ -78,10 +81,7 @@ async def validation_exception_handler(
         detail=details,
     )
 
-    return JSONResponse(
-        status_code=status_code,
-        content=error_response.model_dump(mode="json", exclude_none=True),
-    )
+    return error_json_response(request, status_code, error_response)
 
 
 async def business_logic_exception_handler(
@@ -103,13 +103,23 @@ async def business_logic_exception_handler(
         status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
 
     error_response = ErrorResponse(
-        detail=[ErrorDetail(msg=str(exc), type=error_type)],
+        detail=[ErrorDetail(msg=str(exc), type=error_type, loc=exc.loc)],
     )
 
-    return JSONResponse(
-        status_code=status_code,
-        content=error_response.model_dump(mode="json", exclude_none=True),
+    return error_json_response(request, status_code, error_response)
+
+
+async def field_validation_exception_handler(
+    request: Request, exc: FieldValidationError
+) -> JSONResponse:
+    """Handle a field check that runs after parsing, like a Pydantic field error."""
+    logger = _get_logger()
+    logger.warning("Field validation error on %s: %s", request.url.path, exc)
+
+    error_response = ErrorResponse(
+        detail=[ErrorDetail(msg=str(exc), type="validation_error", loc=exc.loc)],
     )
+    return error_json_response(request, exc.status_code, error_response)
 
 
 async def authentication_exception_handler(
@@ -128,9 +138,10 @@ async def authentication_exception_handler(
         ],
     )
 
-    return JSONResponse(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        content=error_response.model_dump(mode="json", exclude_none=True),
+    return error_json_response(
+        request,
+        status.HTTP_401_UNAUTHORIZED,
+        error_response,
         headers={"WWW-Authenticate": "Bearer"},
     )
 
@@ -146,10 +157,7 @@ async def authorization_exception_handler(
         detail=[ErrorDetail(msg=str(exc), type="authorization_error")],
     )
 
-    return JSONResponse(
-        status_code=status.HTTP_403_FORBIDDEN,
-        content=error_response.model_dump(mode="json", exclude_none=True),
-    )
+    return error_json_response(request, status.HTTP_403_FORBIDDEN, error_response)
 
 
 async def resource_not_found_exception_handler(
@@ -163,10 +171,7 @@ async def resource_not_found_exception_handler(
         detail=[ErrorDetail(msg=str(exc), type="not_found_error")],
     )
 
-    return JSONResponse(
-        status_code=status.HTTP_404_NOT_FOUND,
-        content=error_response.model_dump(mode="json", exclude_none=True),
-    )
+    return error_json_response(request, status.HTTP_404_NOT_FOUND, error_response)
 
 
 async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
@@ -198,16 +203,15 @@ async def http_exception_handler(request: Request, exc: HTTPException) -> JSONRe
         detail=[ErrorDetail(msg=str(exc.detail), type=error_type)],
     )
 
-    response = JSONResponse(
-        status_code=exc.status_code,
-        content=error_response.model_dump(mode="json", exclude_none=True),
-    )
-
+    # Keep the headers of the exception, e.g. Allow on a 405
+    headers = dict(getattr(exc, "headers", None) or {})
     # Include WWW-Authenticate header for 401 errors
     if exc.status_code == status.HTTP_401_UNAUTHORIZED:
-        response.headers["WWW-Authenticate"] = "Bearer"
+        headers["WWW-Authenticate"] = "Bearer"
 
-    return response
+    return error_json_response(
+        request, exc.status_code, error_response, headers=headers
+    )
 
 
 async def database_unavailable_exception_handler(
@@ -224,9 +228,8 @@ async def database_unavailable_exception_handler(
             )
         ],
     )
-    return JSONResponse(
-        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        content=error_response.model_dump(mode="json", exclude_none=True),
+    return error_json_response(
+        request, status.HTTP_503_SERVICE_UNAVAILABLE, error_response
     )
 
 
@@ -245,9 +248,8 @@ async def authorization_server_unavailable_exception_handler(
             )
         ],
     )
-    return JSONResponse(
-        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        content=error_response.model_dump(mode="json", exclude_none=True),
+    return error_json_response(
+        request, status.HTTP_503_SERVICE_UNAVAILABLE, error_response
     )
 
 
@@ -266,10 +268,32 @@ async def malware_scanner_unavailable_exception_handler(
             )
         ],
     )
-    return JSONResponse(
-        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        content=error_response.model_dump(mode="json", exclude_none=True),
+    return error_json_response(
+        request, status.HTTP_503_SERVICE_UNAVAILABLE, error_response
     )
+
+
+async def malware_detected_exception_handler(
+    request: Request, exc: MalwareDetectedError
+) -> JSONResponse:
+    """Handle malware found in an upload as 400.
+
+    The v2 contracts name it `malware_detected`, so a client can tell it apart from
+    other invalid input. v1 keeps `validation_error`, a new type there would break
+    clients that match on it (see "Classes of change" in docs/API_TECH.md).
+    """
+    logger = _get_logger()
+    logger.warning("Malware detected on %s: %s", request.url.path, exc)
+
+    error_type = (
+        "malware_detected"
+        if uses_malware_detected_type(request)
+        else "validation_error"
+    )
+    error_response = ErrorResponse(
+        detail=[ErrorDetail(msg=str(exc), type=error_type)],
+    )
+    return error_json_response(request, status.HTTP_400_BAD_REQUEST, error_response)
 
 
 # PostgreSQL SQLSTATE for unique_violation; SQLite has no SQLSTATE, only the message.
@@ -307,10 +331,7 @@ async def integrity_exception_handler(
             )
         ],
     )
-    return JSONResponse(
-        status_code=status.HTTP_409_CONFLICT,
-        content=error_response.model_dump(mode="json", exclude_none=True),
-    )
+    return error_json_response(request, status.HTTP_409_CONFLICT, error_response)
 
 
 async def general_exception_handler(request: Request, exc: Exception) -> JSONResponse:
@@ -334,7 +355,6 @@ async def general_exception_handler(request: Request, exc: Exception) -> JSONRes
         ],
     )
 
-    return JSONResponse(
-        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-        content=error_response.model_dump(mode="json", exclude_none=True),
+    return error_json_response(
+        request, status.HTTP_500_INTERNAL_SERVER_ERROR, error_response
     )

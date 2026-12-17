@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 from app.api.domains.ama.v1 import app_ama_v1
+from app.api.domains.ama.v2 import app_ama_v2
 from app.api.domains.ca.v1 import app_ca_v1
 from app.api.domains.ca.v2 import app_ca_v2
 from app.api.domains.lma.v2 import app_lma_v2
@@ -107,6 +108,7 @@ def openapi_specs() -> list[dict]:
             app_lsa_v2,
             app_lma_v2,
             app_ama_v1,
+            app_ama_v2,
             app_sta_v1,
             app_sta_v2,
         )

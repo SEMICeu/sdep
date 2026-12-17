@@ -82,7 +82,10 @@ def validate_items[ItemT, ResultT: ListingBulkResultItem](
                     loc=[str(part) for part in err.get("loc", [])] or None,
                 )
                 for err in e.errors()
-            ] or [ErrorDetail(msg=str(e), type="validation_error")]
+            ] or [
+                # No field: Pydantic reported no error details
+                ErrorDetail(msg=str(e), type="validation_error", loc=None)
+            ]
             results[i] = result_cls(
                 listingIndex=i,
                 listingId=client_supplied_ids[i],
@@ -120,6 +123,7 @@ def last_wins[ResultT: ListingBulkResultItem](
                 client_supplied_ids[i],
                 msg=f"Superseded by later item in batch at index {last_idx}",
                 error_type="duplicate_error",
+                loc=["listingId"],
             )
     return [i for i in valid_indexes if results[i] is None]
 

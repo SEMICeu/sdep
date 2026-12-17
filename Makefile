@@ -6,7 +6,7 @@ SHELL := /bin/bash
 .PHONY: .build .clean-stale \
         postgres-up postgres-down \
         postgres-login postgres-status postgres-status-full .drop-database .migrate-database .load-test-data postgres-drop postgres-migrate postgres-load postgres-drop-migrate postgres-drop-migrate-load postgres-size \
-        postgres-auditlog postgres-auditlog-unknown postgres-areas postgres-platforms postgres-activities postgres-activities-count postgres-count \
+        postgres-auditlog postgres-auditlog-unknown postgres-areas postgres-areas-count postgres-platforms postgres-activities postgres-activities-count postgres-activities-diff postgres-activities-delete-dry postgres-activities-delete postgres-count \
         postgres-prep-areas postgres-clean-testrun \
         dbgate-up dbgate-down dbgate-recreate dbgate-status \
         keycloak-up keycloak-down .keycloak-wait .keycloak-realm .keycloak-admin .keycloak-roles keycloak-generate-machine-clients keycloak-configure keycloak-show-client-public-key keycloak-match-client-public-keys .get-client-credentials \
@@ -16,7 +16,7 @@ SHELL := /bin/bash
         .is-up .ensure-up test-smoke test-full test-full-keep test-full-verbose test-suites test-ca test-str test-sta test-lsa test-lma test-ama test-tenant test-security \
         .postgres-up-unless-ci test-migrations \
         test-perf test-perf-keep test-perf-verbose \
-        test-malware test-cve test-cve-offline \
+        test-malware test-upload test-cve test-cve-offline \
         test test-keep \
         md-lint md-format md-validate-links \
         spell-check \
@@ -149,7 +149,11 @@ postgres-status-full: postgres-status ## Show postgres tables with full details
 	done
 	@echo "✅ Test data loaded!"
 
+# The drop targets ask first on the command line, confirm.sh skips the question in CI.
+# make up calls the hidden steps (.drop-database etc.) directly, so it runs unattended.
 postgres-drop: .clean-stale ## Drop tables (recreate empty database)
+	@set -a && source .env && set +a && \
+	$(CURDIR)/scripts/confirm.sh postgres-drop "drop all tables" "Database=$$POSTGRES_DB_NAME"
 	@echo "🗑️ Dropping sdep-database tables..."
 	@$(MAKE) --no-print-directory .drop-database
 	@echo "✅ SDEP database tables dropped!"
@@ -165,11 +169,15 @@ postgres-load: .clean-stale ## Load test data (01-competent-authority.sql + 02-a
 	@echo "✅ SDEP test data loaded!"
 
 postgres-drop-migrate: .clean-stale ## Drop + migrate
+	@set -a && source .env && set +a && \
+	$(CURDIR)/scripts/confirm.sh postgres-drop-migrate "drop all tables and migrate" "Database=$$POSTGRES_DB_NAME"
 	@echo "🔄 Dropping and migrating sdep-database..."
 	@$(MAKE) --no-print-directory .drop-database .migrate-database
 	@echo "✅ SDEP database dropped and migrated!"
 
 postgres-drop-migrate-load: .clean-stale ## Drop + migrate + load
+	@set -a && source .env && set +a && \
+	$(CURDIR)/scripts/confirm.sh postgres-drop-migrate-load "drop all tables, migrate and load test data" "Database=$$POSTGRES_DB_NAME"
 	@echo "🔄 Dropping, migrating and loading sdep-database..."
 	@$(MAKE) --no-print-directory .drop-database .migrate-database .load-test-data
 	@echo "✅ SDEP database dropped, migrated and loaded!"
@@ -216,6 +224,24 @@ postgres-areas: ## Show areas
 	    "SELECT id, area_id, area_name, regulation, competent_authority_id, filename, created_at, ended_at \
 	    FROM area ORDER BY competent_authority_id, id"
 
+# Counts current areas only (ended_at is empty), per functional competent authority ID,
+# plus a total row. A new upload ends the previous version, see postgres-areas for all.
+postgres-areas-count: ## Count current areas, in total and per competent authority
+	@set -a && source .env && set +a && \
+	echo "🔍 Counting current areas for database $$POSTGRES_DB_NAME..." && \
+	docker exec sdep-postgres psql -U $$POSTGRES_DB_USER -d $$POSTGRES_DB_NAME -c \
+	    "SELECT CASE WHEN GROUPING(ca.competent_authority_id) = 1 THEN '(total)' ELSE ca.competent_authority_id END \
+	    AS competent_authority_id, c.competent_authority_name, COUNT(*) AS areas \
+	    FROM area a JOIN competent_authority ca ON ca.id = a.competent_authority_id \
+	    LEFT JOIN competent_authority c ON c.competent_authority_id = ca.competent_authority_id AND c.ended_at IS NULL \
+	    WHERE a.ended_at IS NULL \
+	    GROUP BY ROLLUP ((ca.competent_authority_id, c.competent_authority_name)) \
+	    ORDER BY GROUPING(ca.competent_authority_id), areas DESC"
+	@echo "Columns:"
+	@echo "  competent_authority_id    functional ID of the competent authority, (total) for all"
+	@echo "  competent_authority_name  name of the current competent authority version"
+	@echo "  areas                     areas that are not ended (ended_at is empty)"
+
 # All versions, ended_at marks a replaced version (e.g. after a name change).
 postgres-platforms: ## Show platforms
 	@set -a && source .env && set +a && \
@@ -227,15 +253,20 @@ postgres-platforms: ## Show platforms
 # N limits the rows, as the activity table grows large (default 100, N=ALL for all).
 # PLATFORM_ID is the functional ID (platform.platform_id), it matches all platform versions.
 # activity.platform_id holds the technical key (platform.id), shown as platform_pk.
-# The value goes into the SQL, so CHECK_PLATFORM_ID allows only a safe charset.
-ACTIVITIES_WHERE = $(if $(PLATFORM_ID),WHERE p.platform_id = '$(PLATFORM_ID)')
-CHECK_PLATFORM_ID = @if [ -n "$(PLATFORM_ID)" ] && ! [[ "$(PLATFORM_ID)" =~ ^[A-Za-z0-9._:-]{1,64}$$ ]]; then \
-	echo "❌ Usage: make $@ PLATFORM_ID=<functional id> (max 64 of A-Z a-z 0-9 . _ : -)"; exit 1; fi
-postgres-activities: ## Show activities (N=<rows>|ALL, default 100, PLATFORM_ID=<functional id>)
-	$(CHECK_PLATFORM_ID)
+# DATE limits the rows to those created on that day (Europe/Amsterdam), created_at is in UTC.
+# Both values go into the SQL, so CHECK_ACTIVITIES_FILTER allows only a safe charset.
+ACTIVITIES_DATE_FILTER = a.created_at >= '$(DATE)'::date::timestamp AT TIME ZONE 'Europe/Amsterdam' \
+	AND a.created_at < ('$(DATE)'::date + 1)::timestamp AT TIME ZONE 'Europe/Amsterdam'
+ACTIVITIES_WHERE = $(if $(PLATFORM_ID)$(DATE),WHERE $(if $(PLATFORM_ID),p.platform_id = '$(PLATFORM_ID)') \
+	$(if $(and $(PLATFORM_ID),$(DATE)),AND) $(if $(DATE),$(ACTIVITIES_DATE_FILTER)))
+ACTIVITIES_SCOPE = $(if $(PLATFORM_ID), for platform $(PLATFORM_ID))$(if $(DATE), created on $(DATE))
+CHECK_ACTIVITIES_FILTER = @if ! [[ "$(PLATFORM_ID)" =~ ^([A-Za-z0-9._:-]{1,64})?$$ ]] || ! [[ "$(DATE)" =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2})?$$ ]]; then \
+	echo "❌ Usage: make $@ [PLATFORM_ID=<functional id>] [DATE=<yyyy-mm-dd>] (id: max 64 of A-Z a-z 0-9 . _ : -)"; exit 1; fi
+postgres-activities: ## Show activities (N=<rows>|ALL, default 100, PLATFORM_ID=<functional id>, DATE=<yyyy-mm-dd>)
+	$(CHECK_ACTIVITIES_FILTER)
 	@if [ -n "$(N)" ] && ! [[ "$(N)" =~ ^([0-9]+|ALL)$$ ]]; then echo "❌ Usage: make postgres-activities N=<rows>|ALL"; exit 1; fi
 	@set -a && source .env && set +a && \
-	echo "🔍 Showing activities for database $$POSTGRES_DB_NAME..." && \
+	echo "🔍 Showing activities$(ACTIVITIES_SCOPE) for database $$POSTGRES_DB_NAME..." && \
 	docker exec sdep-postgres psql -U $$POSTGRES_DB_USER -d $$POSTGRES_DB_NAME -c \
 	    "SELECT a.id, a.activity_id, a.activity_name, a.status, a.platform_id AS platform_pk, p.platform_id, \
 	    a.area_id, a.registration_number, a.number_of_guests, a.temporal_start_date_time, a.temporal_end_date_time, \
@@ -245,25 +276,65 @@ postgres-activities: ## Show activities (N=<rows>|ALL, default 100, PLATFORM_ID=
 # Counts per functional platform ID (all platform versions together), plus a total row.
 # Every delivery adds a row, an update ends the previous version (ended_at), so
 # delivered counts all versions and current only the rows that are not ended.
-# PLATFORM_ID limits the count to one platform, see postgres-activities.
-postgres-activities-count: ## Count activities, in total and per platform (PLATFORM_ID=<functional id>)
-	$(CHECK_PLATFORM_ID)
+# PLATFORM_ID and DATE limit the count, see postgres-activities.
+postgres-activities-count: ## Count activities, in total and per platform (PLATFORM_ID=<functional id>, DATE=<yyyy-mm-dd>)
+	$(CHECK_ACTIVITIES_FILTER)
 	@set -a && source .env && set +a && \
-	echo "🔍 Counting activities for database $$POSTGRES_DB_NAME..." && \
+	echo "🔍 Counting activities$(ACTIVITIES_SCOPE) for database $$POSTGRES_DB_NAME..." && \
 	docker exec sdep-postgres psql -U $$POSTGRES_DB_USER -d $$POSTGRES_DB_NAME -c \
 	    "SELECT CASE WHEN GROUPING(p.platform_id) = 1 THEN '(total)' ELSE p.platform_id END AS platform_id, \
-	    c.platform_name, COUNT(*) AS delivered, COUNT(*) FILTER (WHERE a.ended_at IS NULL) AS current, \
+	    c.platform_name, COUNT(*) AS \"delivered (=incl all versions)\", \
+	    COUNT(*) FILTER (WHERE a.ended_at IS NULL) AS \"current (=latest version only)\", \
 	    COUNT(*) FILTER (WHERE a.ended_at IS NULL AND a.status = 'cancelled') AS current_cancelled \
 	    FROM activity a JOIN platform p ON p.id = a.platform_id \
 	    LEFT JOIN platform c ON c.platform_id = p.platform_id AND c.ended_at IS NULL $(ACTIVITIES_WHERE) \
 	    GROUP BY ROLLUP ((p.platform_id, c.platform_name)) \
-	    ORDER BY GROUPING(p.platform_id), delivered DESC"
+	    ORDER BY GROUPING(p.platform_id), COUNT(*) DESC"
 	@echo "Columns:"
 	@echo "  platform_id        functional ID of the platform, (total) for all platforms"
 	@echo "  platform_name      name of the current platform version"
-	@echo "  delivered          all activity rows, every version counts"
-	@echo "  current            activity rows that are not ended (ended_at is empty)"
+	@echo "  delivered          all activity rows, every version counts (with DATE: the rows sent that day)"
+	@echo "  current            activity rows that are not ended (ended_at is empty), the latest version"
 	@echo "  current_cancelled  current rows with status cancelled"
+
+# Shows the versions of one activity, and per version the fields that changed, see postgres/diff-activity.sql.
+# The ID goes into the SQL, so the check allows only the charset of activity.activity_id.
+CHECK_ACTIVITY_ID = @if ! [[ "$(ACTIVITY_ID)" =~ ^[A-Za-z0-9-]{1,64}$$ ]]; then \
+	echo "❌ Usage: make $@ ACTIVITY_ID=<functional id> (max 64 of A-Z a-z 0-9 -)"; exit 1; fi
+postgres-activities-diff: ## Show differences between the versions of an activity (ACTIVITY_ID=<functional id>)
+	$(CHECK_ACTIVITY_ID)
+	@set -a && source .env && set +a && \
+	echo "🔍 Comparing versions of activity $(ACTIVITY_ID) for database $$POSTGRES_DB_NAME..." && \
+	docker exec -i sdep-postgres psql -U $$POSTGRES_DB_USER -d $$POSTGRES_DB_NAME \
+	    -v activity_id='$(ACTIVITY_ID)' < postgres/diff-activity.sql
+
+# Deletes the activities of one platform that have a version created on DATE (Europe/Amsterdam),
+# or all its activities when DATE is omitted, with all versions (also ended ones) and identities.
+# See postgres/delete-activities.sql. Both values go into the SQL, so CHECK_DELETE_ACTIVITIES allows only a safe charset.
+CHECK_DELETE_ACTIVITIES = @if ! [[ "$(PLATFORM_ID)" =~ ^[A-Za-z0-9._:-]{1,64}$$ ]] || ! [[ "$(DATE)" =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2})?$$ ]]; then \
+	echo "❌ Usage: make $@ PLATFORM_ID=<functional id> [DATE=<yyyy-mm-dd>]"; exit 1; fi
+DELETE_ACTIVITIES_SCOPE = platform $(PLATFORM_ID), $(if $(DATE),created on $(DATE),ALL DATES)
+PSQL_DELETE_ACTIVITIES = set -a && source .env && set +a && \
+	docker exec -i sdep-postgres psql -U $$POSTGRES_DB_USER -d $$POSTGRES_DB_NAME \
+	    -v platform_id='$(PLATFORM_ID)' -v day='$(DATE)' -v commit=$(1) < postgres/delete-activities.sql
+postgres-activities-delete-dry: ## Dry run of postgres-activities-delete, deletes nothing (PLATFORM_ID=<functional id> [DATE=<yyyy-mm-dd>])
+	$(CHECK_DELETE_ACTIVITIES)
+	@set -a && source .env && set +a && \
+	$(CURDIR)/scripts/confirm.sh postgres-activities-delete-dry "dry run of delete activities" "Database=$$POSTGRES_DB_NAME" "Platform=$(PLATFORM_ID)" "Date=$(or $(DATE),ALL DATES)"
+	@echo "🔍 Dry run: activities of $(DELETE_ACTIVITIES_SCOPE)..."
+	@$(call PSQL_DELETE_ACTIVITIES,false)
+
+# Shows the dry run first, then asks to type yes, as the delete cannot be undone.
+postgres-activities-delete: ## Delete activities of a platform, created on a date (default all), with all versions (PLATFORM_ID=<functional id> [DATE=<yyyy-mm-dd>])
+	$(CHECK_DELETE_ACTIVITIES)
+	@set -a && source .env && set +a && \
+	$(CURDIR)/scripts/confirm.sh postgres-activities-delete "delete activities" "Database=$$POSTGRES_DB_NAME" "Platform=$(PLATFORM_ID)" "Date=$(or $(DATE),ALL DATES)"
+	@echo "🔍 Dry run: activities of $(DELETE_ACTIVITIES_SCOPE)..."
+	@$(call PSQL_DELETE_ACTIVITIES,false)
+	@read -p "⚠️  Delete these activities of $(DELETE_ACTIVITIES_SCOPE)? This cannot be undone. Type yes to continue: " answer; \
+	if [ "$$answer" != "yes" ]; then echo "Aborted."; exit 1; fi
+	@echo "🗑️ Deleting activities of $(DELETE_ACTIVITIES_SCOPE)..."
+	@$(call PSQL_DELETE_ACTIVITIES,true)
 
 postgres-count: ## Count rows in all tables
 	@echo "🔍 Counting rows in all tables..."
@@ -530,7 +601,7 @@ up: .build .clean-stale ## Start postgres + keycloak + backend (hot reload) + lo
 	@echo "✅ Keycloak configured!"
 
 	@echo "🔄 Initializing database..."
-	@$(MAKE) --no-print-directory postgres-drop-migrate-load
+	@$(MAKE) --no-print-directory .drop-database .migrate-database .load-test-data
 	@echo "✅ Database initialized!"
 
 	@$(MAKE) --no-print-directory status
@@ -783,6 +854,10 @@ test-malware: ## Test malware
 	fi
 	uv run --script tests/malware/test_malware_scan.py
 	@echo "✅ Malware scanning tests completed!"
+
+test-upload: .ensure-up .get-client-credentials ## Test malware scan through the API (uploads a clean file and a test virus)
+	@set -a && source ./.env && source ./tmp/.credentials && set +a && \
+	scripts/run-suite.sh upload
 
 test-cve: export DOCKER_DEFAULT_PLATFORM := linux/amd64
 # Scan a throwaway tag (local/sdep-backend:trivy-scan) instead of the dev image.

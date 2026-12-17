@@ -41,7 +41,7 @@ ALL_DOCS = "\n".join(
     for path in [*sorted(DOCS.glob("*.md")), REPO_ROOT / "README.md"]
 )
 
-UI_SUFFIXES = ("/docs", "/openapi.json", "/docs/oauth2-redirect", "/redoc")
+UI_SUFFIXES = ("/docs", "/openapi.json", "/redoc")
 # Composite columns are documented under their own composite section.
 COMPOSITE_PREFIXES = ("address_", "temporal_")
 
@@ -49,7 +49,8 @@ COMPOSITE_PREFIXES = ("address_", "temporal_")
 def served_routes() -> set[str]:
     routes: set[str] = set()
     for mount in app.routes:
-        if not isinstance(mount, Mount):
+        # A mount without routes serves static files, not API routes
+        if not isinstance(mount, Mount) or not mount.routes:
             continue
         # app.routes holds included routers as wrappers, iter_route_contexts unfolds them
         for context in iter_route_contexts(mount.app.routes):

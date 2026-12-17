@@ -6,9 +6,9 @@ from html import escape
 from typing import Any
 
 from fastapi import FastAPI, Request
-from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import HTMLResponse, Response
 
+from app.api.common.docs_pages import STATIC_PATH, swagger_ui_page
 from app.api.common.exception_handlers import register_exception_handlers
 from app.api.common.openapi import create_custom_openapi
 from app.api.common.routers import health, ping
@@ -94,11 +94,7 @@ def _register_endpoint_docs(name: str, title: str, paths: set[str]) -> None:
     async def endpoint_docs(request: Request) -> HTMLResponse:
         root_path = request.scope.get("root_path", "").rstrip("/")
 
-        return get_swagger_ui_html(
-            openapi_url=f"{root_path}{openapi_path}",
-            title=title,
-            oauth2_redirect_url=None,
-        )
+        return swagger_ui_page(openapi_url=f"{root_path}{openapi_path}", title=title)
 
 
 _register_endpoint_docs("ping", f"{app_common.title} - Ping", {"/ping"})
@@ -146,27 +142,7 @@ async def docs_landing_page():
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>SDEP - API Documentation</title>
-  <style>
-    body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; max-width: 700px; margin: 40px auto; padding: 0 20px; color: #333; line-height: 1.6; }}
-    h1 {{ border-bottom: 2px solid #2563eb; padding-bottom: 8px; }}
-    a {{ color: #2563eb; }}
-    .version {{ display: flex; flex-wrap: wrap; align-items: baseline; background: #f0f7ff; border-left: 4px solid #2563eb; padding: 12px 16px; margin: 16px 0; }}
-    .version a {{ font-weight: bold; font-size: 1.1em; }}
-    /* Spelled-out acronym, right-aligned; wraps below the links on narrow screens. */
-    .version .name {{ margin-left: auto; padding-left: 16px; color: #6b7280; font-size: 0.9em; }}
-    .status {{ display: inline-block; margin-left: 8px; padding: 2px 8px; border-radius: 4px; background: #e5e7eb; color: #374151; font-size: 0.85em; font-weight: 600; }}
-    .status-stable {{ background: #dcfce7; color: #166534; }}
-    .status-beta {{ background: #fef3c7; color: #92400e; }}
-    .status-alpha {{ background: #fee2e2; color: #991b1b; }}
-    /* Version, environment and OAS badges, mirroring the ones Swagger UI shows beside each API title. */
-    .badge {{ display: inline-block; margin-left: 8px; padding: 2px 8px; border-radius: 4px; background: #e5e7eb; color: #374151; font-size: 0.75rem; font-weight: 600; vertical-align: middle; }}
-    .badge-oas {{ background: #dcfce7; color: #166534; }}
-    ul {{ padding-left: 20px; }}
-    li {{ margin: 6px 0; }}
-    .section {{ margin-top: 24px; }}
-    h3 {{ margin: 20px 0 0; font-size: 1.05em; color: #374151; }}
-    .scope-note {{ margin: 0; color: #6b7280; font-size: 0.9em; }}
-  </style>
+  <link rel="stylesheet" href="{STATIC_PATH}/docs-landing.css">
 </head>
 <body>
   <h1>SDEP - API Documentation<span class="badge">{settings.api_version}</span><span class="badge">{settings.DTAP}</span><span class="badge badge-oas">OAS {OAS_VERSION}</span></h1>

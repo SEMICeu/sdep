@@ -22,7 +22,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_SUPER_PASSWORD}
     container_name: ${POSTGRES_CONTAINER_NAME}
     ports:
-      - "${POSTGRES_PORT}:5432"
+      - "127.0.0.1:${POSTGRES_PORT}:5432" # Localhost only, keeps the database off the network
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./postgres/init-keycloak.sql:/docker-entrypoint-initdb.d/init-keycloak.sql
@@ -51,7 +51,7 @@ services:
     image: ${APP_PREFIX}-keycloak:${KC_VERSION}
     container_name: ${KC_CONTAINER_NAME}
     ports:
-      - "${KC_PORT}:8080"
+      - "127.0.0.1:${KC_PORT}:8080" # Localhost only, keeps the Keycloak admin off the network
     environment:
       # https://www.keycloak.org/server/configuration#_creating_the_initial_admin_user
       # KC_BOOTSTRAP_ADMIN_USERNAME is a fixed Keycloak variable name, do not rename
@@ -71,10 +71,18 @@ services:
         condition: service_healthy
 
   clamav:
-    image: clamav/clamav:stable
+    image: clamav/clamav:1.5.5 # Same version as the CI/CD pipeline and the deployments
+    environment:
+      # A partly scanned or encrypted file is reported as found, not as clean.
+      # Keep MaxScanSize and MaxFileSize the same, see docs/SECURITY.md "ClamAV limits".
+      CLAMD_CONF_AlertExceedsMax: "yes"
+      CLAMD_CONF_AlertEncryptedArchive: "yes"
+      CLAMD_CONF_MaxScanSize: 512M
+      CLAMD_CONF_MaxFileSize: 512M
     ports:
-      # Map host port to container port, defaults to 3310:3310
-      - "${MALWARE_SCAN_CLAMAV_PORT:-3310}:3310"
+      # Localhost only, clamd has no authentication.
+      # The backend uses clamav:3310 on the compose network, make test-malware uses localhost.
+      - "127.0.0.1:${MALWARE_SCAN_CLAMAV_PORT:-3310}:3310"
     volumes:
       - clamav_data:/var/lib/clamav
     restart: unless-stopped
@@ -96,7 +104,7 @@ services:
     image: ${BACKEND_IMAGE_NAME}:${BACKEND_IMAGE_VERSION:-latest}
     container_name: ${BACKEND_CONTAINER_NAME}
     ports:
-      - "${BACKEND_PORT}:8000"
+      - "127.0.0.1:${BACKEND_PORT}:8000" # Localhost only, keeps the local API off the network
     volumes:
       # Read-only: the container has no reason to write to the source tree.
       - ./backend/app:/backend/app:ro

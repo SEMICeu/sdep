@@ -7,7 +7,8 @@
 # ///
 """CA listing endpoints (random checks): acknowledged listings in the authority's own areas.
 
-The bearer token is loaded from ./tmp/.bearer_token.
+The CA bearer token is loaded from ./tmp/.bearer_token. The fixture listing is made
+acknowledged with the STR and LSA client credentials from the environment.
 """
 
 from __future__ import annotations
@@ -15,15 +16,34 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import httpx
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SHAPEFILE_PATH = REPO_ROOT / "test-data" / "shapefiles" / "Amsterdam.zip"
 BEARER_TOKEN_FILE = Path(os.getenv("TOKEN_FILE", "tmp/.bearer_token"))
 AUTH_API_VERSION = "v1"
 STATUS_FILTER = "acknowledged"
+STR_API_VERSION = "v2"
+LSA_API_VERSION = "v2"
+
+ADDRESS = {
+    "thoroughfare": "Prinsengracht",
+    "locatorDesignatorNumber": 263,
+    "postCode": "1016GV",
+    "postName": "Amsterdam",
+    "fullAddress": "Prinsengracht 263, 1016GV Amsterdam",
+}
+
+
+def as_uuid(name: str) -> str:
+    """Return the UUIDv5 of a readable test name: a new functional ID must be a UUID."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, name))
 
 
 @dataclass
@@ -31,7 +51,6 @@ class TestStats:
     total: int = 0
     passed: int = 0
     failed: int = 0
-    skipped: int = 0
 
 
 def env(name: str) -> str:
@@ -105,11 +124,53 @@ def mark(stats: TestStats, ok: bool, passed_message: str, failed_message: str) -
         stats.failed += 1
 
 
-def skip(stats: TestStats, message: str) -> None:
-    """A test that could not run (no sample data, no credentials): counted, not passed."""
-    stats.total += 1
-    print(message)
-    stats.skipped += 1
+def first_listing(body: Any) -> dict[str, Any]:
+    results = body.get("results") if isinstance(body, dict) else None
+    return (results[0].get("listing") or {}) if isinstance(results, list) and results else {}
+
+
+def fail_fixture(step: str, code: int, body: Any) -> None:
+    print(f"ERROR: Fixture {step} failed (HTTP {code}): {compact_json(body)[:300]}", file=sys.stderr)
+    sys.exit(1)
+
+
+def create_acknowledged_listing(client: httpx.Client, base_url: str, api: str, ca_token: str, str_token: str, lsa_token: str) -> str:
+    """Walk one listing to `acknowledged` in a new CA area, so the sample tests always have data.
+
+    The chain is the one that `test_lsa_listings.py` tests: STR submits, LSA flags, STR acknowledges.
+    """
+    stamp = int(time.time() * 1000)
+    area_id = as_uuid(f"sdep-test-ca-listing-area-{stamp}")
+    listing_id = as_uuid(f"sdep-test-ca-listing-{stamp}")
+    with SHAPEFILE_PATH.open("rb") as shapefile:
+        response = client.post(
+            f"{api}/areas",
+            headers={"Authorization": f"Bearer {ca_token}"},
+            data={"areaId": area_id, "regulation": "listing"},
+            files={"file": ("Amsterdam.zip", shapefile, "application/zip")},
+        )
+    if response.status_code != 201:
+        fail_fixture("area", response.status_code, response.text)
+
+    str_api = f"{base_url}/api/str/{STR_API_VERSION}"
+    item = {"listingId": listing_id, "areaId": area_id, "url": f"http://example.com/{listing_id}", "address": ADDRESS, "declaredAsShortTermRental": True}
+    code, body = call(client, "POST", f"{str_api}/listings/bulk", str_token, json={"listings": [item]})
+    submitted = first_listing(body)
+    if code != 201:
+        fail_fixture("submit", code, body)
+
+    screening = {"platformId": submitted.get("platformId"), "listingId": listing_id, "createdAt": submitted.get("createdAt"), "flags": ["UNK"]}
+    code, body = call(client, "POST", f"{base_url}/api/lsa/{LSA_API_VERSION}/listing-screenings/bulk", lsa_token, json={"screenings": [screening]})
+    screened = first_listing(body)
+    if code != 201 or screened.get("status") != "flagged":
+        fail_fixture("screening", code, body)
+
+    acknowledgement = {"listingId": listing_id, "createdAt": screened.get("createdAt")}
+    code, body = call(client, "POST", f"{str_api}/listing-acknowledgements/bulk", str_token, json={"acknowledgements": [acknowledgement]})
+    if code != 201 or first_listing(body).get("status") != "acknowledged":
+        fail_fixture("acknowledgement", code, body)
+    print(f"Fixture area: {area_id}; acknowledged listing: {listing_id}")
+    return area_id
 
 
 def main() -> int:
@@ -122,6 +183,14 @@ def main() -> int:
     stats = TestStats()
 
     with httpx.Client(timeout=30.0) as client:
+        str_token = auth_token(client, base_url, env("STR_CLIENT_ID"), env("STR_CLIENT_SECRET"))
+        lsa_token = auth_token(client, base_url, env("LSA_CLIENT_ID"), env("LSA_CLIENT_SECRET"))
+        if not (str_token and lsa_token):
+            print("ERROR: Failed to get STR or LSA token for fixture creation", file=sys.stderr)
+            return 1
+        fixture_area = create_acknowledged_listing(client, base_url, api, bearer_token, str_token, lsa_token)
+        print()
+
         print("Test 1: Count listings (GET /listings/count)")
         print("------------------------------------------------")
         code, body = call(client, "GET", f"{api}/listings/count", bearer_token)
@@ -135,14 +204,16 @@ def main() -> int:
         code, body = call(client, "GET", f"{api}/listings", bearer_token, params={"limit": 1})
         items = body.get("listings") if isinstance(body, dict) else None
         print(f"HTTP Status: {code}: {brief(body)}")
-        mark(stats, code == 200 and isinstance(items, list) and len(items) <= 1, "Test 2 passed: Listings returned (empty result is valid)", f"Test 2 failed: Expected 200 with 'listings', got {code}")
-        sample = items[0] if code == 200 and items else None
+        mark(stats, code == 200 and isinstance(items, list) and len(items) == 1, "Test 2 passed: One listing returned", f"Test 2 failed: Expected 200 with one listing, got {code}")
         print()
 
-        print("Test 3: Every listing matches the fixed scope and carries the listing fields")
+        print("Test 3: The fixture listing matches the fixed scope and carries the listing fields")
         print("------------------------------------------------")
+        code, body = call(client, "GET", f"{api}/listings", bearer_token, params={"areaId": fixture_area})
+        items = body.get("listings") if isinstance(body, dict) else None
+        sample = items[0] if code == 200 and items else None
         if sample is None:
-            skip(stats, "Test 3 skipped: No data available to test")
+            mark(stats, False, "", f"Test 3 failed: Fixture listing not visible to the CA (HTTP {code}): {brief(body)}")
         else:
             fields = ("listingId", "status", "flags", "areaId", "competentAuthorityId", "platformId", "submittedAt", "createdAt", "declaredAsShortTermRental")
             missing = [f for f in fields if f not in sample]
@@ -153,7 +224,7 @@ def main() -> int:
         print("Test 4: Filters narrow the result (areaId, flags, createdAtFrom/To; /count matches list length)")
         print("------------------------------------------------")
         if sample is None:
-            skip(stats, "Test 4 skipped: No data available to test")
+            mark(stats, False, "", "Test 4 failed: No fixture listing (see Test 3)")
         else:
             params = {"areaId": sample.get("areaId"), "createdAtFrom": sample.get("createdAt"), "createdAtTo": sample.get("createdAt")}
             if sample.get("flags"):
@@ -187,21 +258,15 @@ def main() -> int:
 
         print("Test 7: STR token gets 403 Forbidden (role isolation)")
         print("------------------------------------------------")
-        other_id, other_secret = os.getenv("STR_CLIENT_ID"), os.getenv("STR_CLIENT_SECRET")
-        if other_id and other_secret:
-            other_token = auth_token(client, base_url, other_id, other_secret)
-            code, body = call(client, "GET", f"{api}/listings/count", other_token)
-            print(f"HTTP Status: {code}")
-            mark(stats, code == 403, "Test 7 passed: Other role is refused with 403", f"Test 7 failed: Expected 403, got {code}")
-        else:
-            skip(stats, "Skipping Test 7 (STR_CLIENT_ID/STR_CLIENT_SECRET not set)")
+        code, body = call(client, "GET", f"{api}/listings/count", str_token)
+        print(f"HTTP Status: {code}")
+        mark(stats, code == 403, "Test 7 passed: Other role is refused with 403", f"Test 7 failed: Expected 403, got {code}")
         print()
 
     print("=======================================")
     print("Test Summary (CA listings):")
     print(f"  Total:  {stats.total}")
     print(f"  Passed: {stats.passed} OK")
-    print(f"  Skipped: {stats.skipped} SKIP")
     print(f"  Failed: {stats.failed} FAIL")
     print("=======================================")
     if stats.failed == 0:

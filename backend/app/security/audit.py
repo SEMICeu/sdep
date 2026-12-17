@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from app.api.common.docs_pages import STATIC_PATH
 from app.api.domain_registry import API_DOMAINS
 from app.db.config import create_async_session
 from app.models.audit_log import AuditLog
@@ -110,6 +111,8 @@ def _extract_jwt_roles(request: Request) -> str | None:
     return ",".join(roles_list) if roles_list else None
 
 
+REQUEST_ID_HEADER = "X-Request-ID"
+
 _pending_audit_writes: set[asyncio.Task] = set()
 
 
@@ -135,8 +138,8 @@ class AuditLogMiddleware(BaseHTTPMiddleware):
         """Intercept request/response and create audit record."""
         path = request.url.path
 
-        # Skip low-value endpoints
-        if path in SKIP_PATHS:
+        # Skip low-value endpoints, and the files of the docs pages
+        if path in SKIP_PATHS or path.startswith(f"{STATIC_PATH}/"):
             return await call_next(request)
 
         # Record timing
@@ -187,6 +190,10 @@ class AuditLogMiddleware(BaseHTTPMiddleware):
                 }
             )
         )
+
+        # Same ID as in the audit log, so a client can quote it when reporting a problem.
+        # SDEP generates it: a client-supplied value would land unchecked in the log.
+        response.headers[REQUEST_ID_HEADER] = request_id
 
         # Write asynchronously - never block the response.
         # Keep a strong reference in _pending_audit_writes until the task

@@ -8,14 +8,16 @@
 # ///
 
 # Test OAuth 2.0 token acquisition and role enforcement for the client-signed-JWT
-# (private_key_jwt) machine clients. For each selected client (CA, STR, STA) it signs
-# a short-lived assertion with the matching local private key, exchanges it for a
-# bearer token via /api/auth/{API_VERSION}/token (client_signed_jwt), and then proves
-# the token carries the right roles:
+# (private_key_jwt) machine clients. For each selected client (CA, STR, STA, LSA, LMA,
+# AMA) it signs a short-lived assertion with the matching local private key, exchanges
+# it for a bearer token via /api/auth/{API_VERSION}/token (client_signed_jwt), and then
+# proves the token carries the right roles:
 #
-#   1. token acquisition                            -> 200 + access_token
-#   2. call the client's own role endpoint          -> 200
-#   3. call the two other roles' endpoints          -> 403
+#   1. token acquisition                             -> 200 + access_token
+#   2. call the client's own role endpoint           -> 200
+#   3. call the five other roles' endpoints          -> 403
+#   4. Auth v2 kid rule (skipped where alpha is off) -> 200 with kid, 400 without,
+#                                                       401 for a kid of no key
 #
 # Step 3 is what makes this more than a login test: a token that authenticates but
 # grants the wrong roles would pass step 1 and 2 of its own role only. The role
@@ -156,7 +158,7 @@ def selected_clients() -> tuple[JwtTestClient, ...]:
 
 
 def build_client_signed_jwt(
-    *, audience: str, client_id: str, private_key_pem: str, kid: str
+    *, audience: str, client_id: str, private_key_pem: str, kid: str | None
 ) -> str:
     now = int(time.time())
     return jwt.encode(
@@ -170,7 +172,7 @@ def build_client_signed_jwt(
         },
         private_key_pem,
         algorithm="RS256",
-        headers={"kid": kid},
+        headers={"kid": kid} if kid is not None else None,
     )
 
 
@@ -238,6 +240,56 @@ def acquire_token(
     return access_token, f"{client.client_id}: token acquired"
 
 
+# Auth v2 requires kid, checked for presence only: Keycloak rejects a kid of no key.
+AUTH_V2_KID_CASES: tuple[tuple[str, str | None, int], ...] = (
+    ("with kid", "<client-id>", 200),
+    ("without kid", None, 400),
+    ("unknown kid", "unknown-kid", 401),
+)
+
+
+def auth_v2_served(http_client: httpx.Client, base_url: str) -> bool:
+    """Auth v2 is alpha, so a deployment without API_ALPHA_ENABLED returns 404."""
+    return http_client.get(f"{base_url}/api/auth/v2/openapi.json").status_code == 200
+
+
+def check_auth_v2_kid(
+    *,
+    http_client: httpx.Client,
+    base_url: str,
+    audience: str,
+    client: JwtTestClient,
+    key_file: Path,
+    stats: TestStats,
+) -> None:
+    if not key_file.is_file():
+        stats.record(False, f"{client.client_id}: Auth v2 kid - no key: {key_file}")
+        return
+
+    private_key_pem = key_file.read_text(encoding="utf-8")
+    for label, kid, expected_status in AUTH_V2_KID_CASES:
+        response = http_client.post(
+            f"{base_url}/api/auth/v2/token",
+            data={
+                "grant_type": "client_credentials",
+                "client_id": client.client_id,
+                "client_signed_jwt": build_client_signed_jwt(
+                    audience=audience,
+                    client_id=client.client_id,
+                    private_key_pem=private_key_pem,
+                    kid=client.client_id if kid == "<client-id>" else kid,
+                ),
+            },
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        ok = response.status_code == expected_status
+        stats.record(
+            ok,
+            f"{client.client_id}: Auth v2 {label} -> {response.status_code} "
+            f"(expected {expected_status})",
+        )
+
+
 def check_endpoint(
     *,
     http_client: httpx.Client,
@@ -298,6 +350,10 @@ def main() -> int:
             return _summary(stats)
 
     with httpx.Client(timeout=30.0) as http_client:
+        check_v2_kid = auth_v2_served(http_client, base_url)
+        if not check_v2_kid:
+            print("Auth v2 not served (alpha off), skipping the kid checks")
+
         for client in clients:
             print()
             print(f"--- {client.client_id} ({client.role}) ---")
@@ -337,6 +393,16 @@ def main() -> int:
                     expected_status=expected_status,
                 )
                 stats.record(ok, f"{client.client_id}: {label} - {detail}")
+
+            if check_v2_kid:
+                check_auth_v2_kid(
+                    http_client=http_client,
+                    base_url=base_url,
+                    audience=audience,
+                    client=client,
+                    key_file=key_dir / f"{client.client_id}.private.pem",
+                    stats=stats,
+                )
 
     return _summary(stats)
 

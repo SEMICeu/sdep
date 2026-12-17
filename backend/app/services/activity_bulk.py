@@ -106,7 +106,10 @@ async def create_activities_bulk(
                     for err in pydantic_errors
                 ]
             else:
-                error_details = [ErrorDetail(msg=str(e), type="validation_error")]
+                error_details = [
+                    # No field: Pydantic reported no error details
+                    ErrorDetail(msg=str(e), type="validation_error", loc=None)
+                ]
 
             results[i] = ActivityBulkResultItem(
                 activityIndex=i,
@@ -163,6 +166,7 @@ async def create_activities_bulk(
                     ErrorDetail(
                         msg=f"Superseded by later item in batch at index {last_idx}",
                         type="duplicate_error",
+                        loc=["activityId"],
                     )
                 ]
             ),

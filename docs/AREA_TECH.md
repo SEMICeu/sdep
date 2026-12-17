@@ -69,13 +69,13 @@ generates a `Body_postArea` schema, renamed to `Area.Request` by the OpenAPI hoo
 | Field        | Description                                                                               |
 | ------------ | ----------------------------------------------------------------------------------------- |
 | `file`       | The shapefile, `.zip` only, at most 1 MiB, filename at most 64 characters                 |
-| `areaId`     | Functional ID identifying the area (optional **[3]**, else generated, deprecated **[2]**) |
+| `areaId`     | Functional ID identifying the area (optional **[1]**, else generated, deprecated **[2]**) |
 | `areaName`   | Display name (optional)                                                                   |
 | `regulation` | `listing`, `activity` or `all` (optional, defaults to `all`)                              |
 
-[2] Deprecated, in favour of a supplied lowercase UUID. A deterministic UUIDv8: an identical upload (`areaName`, `regulation`, filename and file content) gets the same ID, so a resend returns the stored area. After a delete, an identical upload is a new area with a new ID. See [ID management](./ARCHITECTURE_TECH.md#id-management). An identical upload with a supplied `areaId` also returns the stored area, see [Idempotency](./ARCHITECTURE_TECH.md#idempotency).
+[1] A new supplied `areaId` must be a lowercase UUID, an existing `areaId` of the same CA stays accepted. See [ID management](./ARCHITECTURE_TECH.md#id-management).
 
-[3] A new supplied `areaId` must be a lowercase UUID, an existing `areaId` of the same CA stays accepted. See [ID management](./ARCHITECTURE_TECH.md#id-management).
+[2] Deprecated, in favour of a supplied lowercase UUID. A deterministic UUIDv8: an identical upload (`areaName`, `regulation`, filename and file content) gets the same ID, so a resend returns the stored area. After a delete, an identical upload is a new area with a new ID. See [ID management](./ARCHITECTURE_TECH.md#id-management). An identical upload with a supplied `areaId` also returns the stored area, see [Idempotency](./ARCHITECTURE_TECH.md#idempotency).
 
 The competent authority is not a field: it comes from the bearer token.
 
@@ -232,23 +232,47 @@ The size cap is enforced three times, cheapest first:
 
 ## Upload validation
 
-`POST /areas` runs its checks in a deliberate order: step 1 in `security/upload_size.py`, the others in `ca/routers/areas.py` (`post_area`):
+`POST /areas` runs its checks in a deliberate order: step 1 in `security/bearer_required.py`, step 2 in `security/upload_size.py`, steps 6 and 7 in `security/zip_check.py`, the others in `ca/routers/areas.py` (`post_area`):
 
 | Step | Check                                                                  | Failure                                       |
 | ---- | ---------------------------------------------------------------------- | --------------------------------------------- |
-| 1    | Request size within 1 MiB plus envelope, before parsing                | `413`                                         |
-| 2    | Filename sanitized, `.zip`, at most 64 characters, non-empty base name | `422`                                         |
-| 3    | Actual file size within 1 MiB                                          | `422`                                         |
-| 4    | Malware scan (ClamAV)                                                  | `400` malware found, `503` scan could not run |
+| 1    | Bearer header present, before parsing                                  | `401`                                         |
+| 2    | Request size within 1 MiB plus envelope, before parsing                | `413`                                         |
+| 3    | Filename sanitized, `.zip`, at most 64 characters, non-empty base name | `422`                                         |
+| 4    | Actual file size within 1 MiB                                          | `422`                                         |
 | 5    | ZIP magic bytes (`PK\x03\x04`)                                         | `422`                                         |
+| 6    | ZIP complete: its file list (central directory) is there **[1]**       | `422`                                         |
+| 7    | Plain ZIP, that malware scanner can check completely **[2]**           | `422`                                         |
+| 8    | Malware scan (ClamAV)                                                  | `400` malware found, `503` scan could not run |
 
-Two things are worth knowing about the order:
+[1] Central directory:
 
-- The malware scan runs **before** the magic-bytes check. A file that is not a ZIP is still scanned, so a disguised payload never gets a "not a ZIP" answer that reveals it was never read
-- The filename is sanitized **before** it is stored, so a malicious filename is never persisted. The download path re-sanitizes anyway, as defense in depth
+- A zip ends with a list of the files in it, the central directory
+- A program that opens a zip reads that list first
+- An upload that stopped halfway misses that end, so nobody can open it
+- Python's `zipfile` reads that list, without unpacking
 
-The full security rationale is in [Security](./SECURITY.md#file-upload) and
-[Security](./SECURITY.md#file-download-content-disposition). This section only states the
+[2] Plain ZIP, see [Zip check](./SECURITY.md#zip-check):
+
+- Not encrypted, no zip64, no unusual compression method
+- No zip or other archive inside the zip
+- At most 100 MiB after unpacking
+
+Worth knowing about these checks:
+
+- The cheap format checks (steps 3 to 7) run **before** the malware scan:
+  - A file that is not a zip is refused without a call to the shared ClamAV service, the slowest step
+  - The file is not stored either way, so the order tells a client nothing about the scanner
+- The filename is sanitized **before** it is stored:
+  - So a malicious filename is never persisted
+  - The download path re-sanitizes anyway, as defense in depth
+- A zip that ClamAV cannot check completely is refused:
+  - ClamAV skips the files that it cannot read, and would report the zip as clean
+  - So SDEP checks this itself, with the same result for any ClamAV config
+  - A shapefile zip needs none of the refused options
+
+The full security rationale is in [file upload](./SECURITY.md#file-upload) and
+[file download](./SECURITY.md#file-download-content-disposition). This section only states the
 order and where it lives.
 
 ---
@@ -352,9 +376,9 @@ The endpoint contract per domain and version is in [API](./API_TECH.md#surface).
 | `GET /areas/{areaId}`    | STR v1, v2 | `str/routers/areas.py`         | `get_area_by_id`                    |
 
 The CA reads are client-scoped (`..._by_client_id`), the STR reads are not: a platform
-needs every regulated area to decide what to submit. The version split is only about the
-`limit` default (STR) or the `operationId` (CA), so both versions mount the same
-`areas.py` for everything else.
+needs every regulated area to decide what to submit. For CA and STR, the version split is
+only about the `operationId` (see [Operation ids](./API_TECH.md#operation-ids)), as both
+versions default `limit` to 1000. Both versions mount the same `areas.py` for everything else.
 
 ---
 

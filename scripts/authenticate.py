@@ -12,9 +12,20 @@ Steps (each prints the shell command it runs, for learning):
   bearer             exchange it at /token for a bearer  -> <key-dir>/<client>-<env>.bearer
   ping               call the authenticated ping endpoint with the bearer
 
-Asks for the client name (default: CLIENT_NAME), finds the client in the clients YAML and its
-private key in the key dir. Reads SDEP_BASE_URL, SDEP_TOKEN_URL and CLIENT_SIGNED_JWT_AUDIENCE
-from the environment.
+Asks for the client name (default: CLIENT_NAME).
+
+Finds the client in the clients YAML and its private key.
+
+Reads SDEP_BASE_URL, SDEP_TOKEN_URL and CLIENT_SIGNED_JWT_AUDIENCE from the environment.
+
+For the private key: the script tries two sources, in this order, and uses the first key that fits
+the public key of the client in the YAML (public_key_pem):
+  1. SDEP_PRIVATE_KEY_CMD, when set: a command that prints the key.
+     E.g. export SDEP_PRIVATE_KEY_CMD='cat ~/keys/{client}-{env}.pem'
+     {client} becomes the client slug (e.g. your-client)
+     {env} becomes the env label (e.g. local, or tst in a deployment environment);
+     or use a tool like "pass"
+  2. A file in the key dir
 
 Usage: scripts/authenticate.py {client-signed-jwt|bearer|ping} --clients-file F --key-dir D --env-label L
 """
@@ -29,6 +40,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -38,6 +50,8 @@ SCRIPTS = Path(__file__).resolve().parent
 URL_VARS = ["SDEP_BASE_URL", "SDEP_TOKEN_URL", "CLIENT_SIGNED_JWT_AUDIENCE"]
 # A token closer than this to its expiry counts as expired: it may expire on the way
 MARGIN_SECONDS = 10
+# Command that prints the private key (see the docstring)
+KEY_CMD_VAR = "SDEP_PRIVATE_KEY_CMD"
 # A tuple, not "except A, B": that form needs Python 3.14, the script runs on 3.11+
 MALFORMED_TOKEN = (IndexError, ValueError, KeyError)
 
@@ -143,8 +157,33 @@ def find_private_key(client: dict, key_dir: Path) -> Path:
     )
     for p in candidates:
         print(f"  - {rel(p)}")
-    abort(f"place the private key of '{client.get('name')}' in {rel(key_dir)}/")
+    abort(
+        f"place the private key of '{client.get('name')}' in {rel(key_dir)}/, or set {KEY_CMD_VAR}"
+    )
     return Path()
+
+
+def key_from_command(cmd: str, client_slug: str, env_label: str) -> Path | None:
+    """Run the key command, write its output to an owner-only temp file, the caller removes it.
+
+    Linux: in memory ($XDG_RUNTIME_DIR is tmpfs), so the key never lands on disk.
+    macOS, Windows: the system temp folder (on disk), for the seconds until the caller removes it.
+    str.replace, not str.format: other braces in the command stay as they are.
+    """
+    cmd = cmd.replace("{client}", client_slug).replace("{env}", env_label)
+    print(f"🔑 Private key from {KEY_CMD_VAR}: {cmd}")
+    # stderr not captured: prompts and errors of the command stay visible
+    res = subprocess.run(cmd, shell=True, stdout=subprocess.PIPE, text=True)
+    if res.returncode != 0 or "PRIVATE KEY-----" not in res.stdout:
+        print(f"⚠️ {KEY_CMD_VAR} gave no private key (exit code {res.returncode})")
+        return None
+    # mkstemp creates the file with mode 600
+    fd, name = tempfile.mkstemp(
+        prefix="sdep-key-", suffix=".pem", dir=os.environ.get("XDG_RUNTIME_DIR")
+    )
+    with os.fdopen(fd, "w") as f:
+        f.write(res.stdout)
+    return Path(name)
 
 
 # -- Token files
@@ -186,11 +225,14 @@ class Session:
         )
         self.client_id = self.client["id"]
         self.kid = self.client.get("jwks_kid") or self.client_id
-        # File prefix from the client's name without its "(...)" remark, plus the environment,
-        # e.g. "ictu-devops-tst": the same files whatever part of the name was typed
+        # File prefix: the client's full name in the YAML (without its "(...)" remark) plus the
+        # environment, e.g. "your-client-tst". Built from the YAML, not from the typed text, so
+        # typing "your" or "Your Client" gives the same file names.
         base = re.sub(r"\(.*?\)", "", self.client["name"])
         slug = re.sub(r"[^a-z0-9]+", "-", base.lower()).strip("-")
         prefix = args.key_dir / f"{slug}-{args.env_label}"
+        self.slug = slug
+        self.env_label = args.env_label
         self.key_dir = args.key_dir
         self.jwt_file = prefix.with_name(prefix.name + ".client-signed-jwt")
         self.response_file = prefix.with_name(prefix.name + ".token-response.json")
@@ -211,19 +253,44 @@ class Session:
             print(f"\n👉 Next step: make ping{self.make_args}")
         else:
             print(
-                f'\n👉 Next step: call any endpoint with -H "Authorization: Bearer $(cat {rel(self.bearer_file)})"'
+                f'\n👉 Next step: similar to ping, call any endpoint with -H "Authorization: Bearer $(cat {rel(self.bearer_file)})"'
             )
 
-    def client_signed_jwt(self) -> None:
+    def private_key(self) -> tuple[Path, bool]:
+        """The key file, and whether it is a temp file from KEY_CMD_VAR (then the caller removes it).
+
+        The command goes first, the key dir is the fallback when it fails or gives another key.
+        """
+        cmd = os.environ.get(KEY_CMD_VAR)
+        if cmd:
+            key_file = key_from_command(cmd, self.slug, self.env_label)
+            if key_file:
+                if public_key(key_file) == public_key(
+                    self.client.get("public_key_pem", "")
+                ):
+                    return key_file, True
+                key_file.unlink(missing_ok=True)
+                print(
+                    f"⚠️ The key from {KEY_CMD_VAR} does not match the public key of '{self.client['name']}'"
+                )
+            print(f"   Trying {rel(self.key_dir)}/ instead")
         key_file = find_private_key(self.client, self.key_dir)
         print(f"🔑 Private key: {rel(key_file)}")
+        return key_file, False
+
+    def client_signed_jwt(self) -> None:
+        key_file, temporary = self.private_key()
         script = rel(SCRIPTS / "create-client-signed-jwt.py")
         q = shlex.quote
-        res = run_shown(
-            f'uv run --script {q(script)} --token-url "$CLIENT_SIGNED_JWT_AUDIENCE" '
-            f"--client-id {q(self.client_id)} --key-file {q(rel(key_file))} --kid {q(self.kid)} "
-            f"> {q(rel(self.jwt_file))}"
-        )
+        try:
+            res = run_shown(
+                f'uv run --script {q(script)} --token-url "$CLIENT_SIGNED_JWT_AUDIENCE" '
+                f"--client-id {q(self.client_id)} --key-file {q(rel(key_file))} --kid {q(self.kid)} "
+                f"> {q(rel(self.jwt_file))}"
+            )
+        finally:
+            if temporary:
+                key_file.unlink(missing_ok=True)
         if res.returncode != 0:
             self.jwt_file.unlink(missing_ok=True)
             abort(f"creating the client-signed JWT failed:\n{res.stderr}")
@@ -295,18 +362,20 @@ def main() -> None:
         "--key-dir",
         type=Path,
         required=True,
-        help="directory with the private key, gets the output",
+        help=f"directory with the private key (fallback for {KEY_CMD_VAR}), gets the output",
     )
     parser.add_argument(
         "--env-label",
         required=True,
-        help="environment in the output filenames, e.g. tst",
+        help="environment in the output filenames, e.g. local, or tst in a deployment environment",
     )
     args = parser.parse_args()
     if not args.clients_file.is_file():
         abort(f"clients file not found: {args.clients_file}")
     # Tokens and keys are secrets: files this script (and its commands) create are owner-only
     os.umask(0o077)
+    # The key dir gets the output files, also when the key comes from KEY_CMD_VAR
+    args.key_dir.mkdir(parents=True, exist_ok=True)
     session = Session(args)
     getattr(session, args.step.replace("-", "_"))()
     session.suggest_next(args.step)

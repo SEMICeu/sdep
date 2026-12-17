@@ -18,7 +18,11 @@ from app.api.domains.sta.routers import activities_v1 as sta_activities
 from app.api.domains.str.routers import activities_bulk_v1 as str_activities_bulk
 from app.api.domains.str.routers import areas as str_areas
 from app.api.domains.str.routers import areas_list_v1 as str_areas_list
-from app.exceptions import MalwareScannerOperationalError
+from app.exceptions import (
+    FieldValidationError,
+    MalwareDetectedError,
+    MalwareScannerOperationalError,
+)
 from app.models.address import Address
 from app.models.temporal import Temporal
 from app.schemas.activity import ActivityFilters
@@ -167,7 +171,7 @@ async def test_ca_areas_direct_branches(monkeypatch):
         clean_scan,
     )
 
-    with pytest.raises(HTTPException, match="at most 64 characters"):
+    with pytest.raises(FieldValidationError, match="at most 64 characters"):
         await ca_areas.post_area(
             client=NamedClient(id="ca-1", name="CA"),
             session=session,
@@ -205,7 +209,9 @@ async def test_ca_areas_direct_branches(monkeypatch):
     assert json.loads(bytes(created.body))["areaId"] == "area-1"
 
     monkeypatch.setattr(ca_areas, "sanitize_upload_filename", lambda raw: ".zip")
-    with pytest.raises(HTTPException, match=r"must contain a name before the \.zip"):
+    with pytest.raises(
+        FieldValidationError, match=r"must contain a name before the \.zip"
+    ):
         await ca_areas.post_area(
             client=NamedClient(id="ca-1", name="CA"),
             session=session,
@@ -224,14 +230,14 @@ async def test_ca_areas_direct_branches(monkeypatch):
         "scan_file_for_malware",
         rejected_scan,
     )
-    with pytest.raises(HTTPException, match="may contain malicious content"):
+    with pytest.raises(MalwareDetectedError, match="may contain malicious content"):
         await ca_areas.post_area(
             client=NamedClient(id="ca-1", name="CA"),
             session=session,
             areaId=None,
             areaName=None,
             regulation=None,
-            file=UploadFile(filename="area.zip", file=io.BytesIO(b"data")),
+            file=UploadFile(filename="area.zip", file=io.BytesIO(ZIP)),
         )
 
     # A scan that could not complete is an outage (503 via its handler), not a verdict

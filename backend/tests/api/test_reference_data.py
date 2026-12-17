@@ -11,6 +11,7 @@ import pytest
 import pytest_asyncio
 from app.api.common.security import verify_bearer_token
 from app.api.domains.ama.v1 import app_ama_v1
+from app.api.domains.ama.v2 import app_ama_v2
 from app.api.domains.ca.v2 import app_ca_v2
 from app.api.domains.lma.v2 import app_lma_v2
 from app.api.domains.lsa.v2 import app_lsa_v2
@@ -29,6 +30,7 @@ from tests.fixtures.factories import (
 
 APPS = {
     app_ama_v1: "sdep_ama",
+    app_ama_v2: "sdep_ama",
     app_sta_v1: "sdep_sta",
     app_sta_v2: "sdep_sta",
     app_lma_v2: "sdep_lma",

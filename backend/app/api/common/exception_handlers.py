@@ -16,7 +16,9 @@ from app.exceptions import (
     AuthorizationError,
     AuthorizationServerOperationalError,
     DatabaseOperationalError,
+    FieldValidationError,
     InvalidTokenError,
+    MalwareDetectedError,
     MalwareScannerOperationalError,
     ResourceNotFoundError,
 )
@@ -26,9 +28,11 @@ from app.exceptions.handlers import (
     authorization_server_unavailable_exception_handler,
     business_logic_exception_handler,
     database_unavailable_exception_handler,
+    field_validation_exception_handler,
     general_exception_handler,
     http_exception_handler,
     integrity_exception_handler,
+    malware_detected_exception_handler,
     malware_scanner_unavailable_exception_handler,
     resource_not_found_exception_handler,
     validation_exception_handler,
@@ -53,6 +57,14 @@ def register_exception_handlers(app: FastAPI) -> None:
     app.add_exception_handler(
         ApplicationValidationError,
         cast("ExceptionHandler", business_logic_exception_handler),
+    )
+    app.add_exception_handler(
+        FieldValidationError,
+        cast("ExceptionHandler", field_validation_exception_handler),
+    )
+    app.add_exception_handler(
+        MalwareDetectedError,
+        cast("ExceptionHandler", malware_detected_exception_handler),
     )
     app.add_exception_handler(
         ResourceNotFoundError,

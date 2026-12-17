@@ -1,9 +1,11 @@
 import base64
 
 import httpx
+import jwt
 import pytest
 from app.api.common.routers import auth as auth_router
 from app.api.domains.auth.v1 import app_auth_v1
+from app.api.domains.auth.v2 import app_auth_v2
 from fastapi import status
 from httpx import ASGITransport, AsyncClient
 
@@ -480,3 +482,189 @@ class TestAuthRouter:
             "Authorization server is temporarily unavailable"
             in response.json()["detail"][0]["msg"]
         )
+
+
+def _signed_jwt(headers: dict | None = None) -> str:
+    """A decodable JWT: only its header matters, Keycloak (mocked) checks the signature."""
+    return jwt.encode(
+        {"iss": "client-a", "sub": "client-a"},
+        "test-key-not-a-secret-32-bytes-long",
+        algorithm="HS256",
+        headers=headers,
+    )
+
+
+def _token_client(monkeypatch, status_code: int = 200) -> _MockAsyncClient:
+    payload = (
+        {"access_token": "assertion-token", "token_type": "Bearer", "expires_in": 300}
+        if status_code == 200
+        else {"error": "invalid_client", "error_description": "Invalid client"}
+    )
+    fake_client = _MockAsyncClient(response=_MockResponse(status_code, payload))
+    monkeypatch.setattr(auth_router.settings, "KC_BASE_URL", "https://kc.example")
+    monkeypatch.setattr(auth_router.httpx, "AsyncClient", lambda **_: fake_client)
+    return fake_client
+
+
+# Auth v2 requires grant_type, v1 ignores it
+V2_GRANT = {"grant_type": "client_credentials"}
+
+
+async def _post_token(app, data: dict, headers: dict | None = None):
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        return await client.post("/token", data=data, headers=headers)
+
+
+@pytest.mark.asyncio
+class TestAuthV2RequiresKid:
+    """Auth v2 rejects a client-signed JWT without kid, Auth v1 keeps accepting it."""
+
+    @pytest.mark.parametrize(
+        "headers",
+        [None, {"kid": ""}, {"kid": "   "}],
+        ids=["no-kid", "empty-kid", "blank-kid"],
+    )
+    async def test_v2_rejects_jwt_without_kid(self, monkeypatch, headers):
+        fake_client = _token_client(monkeypatch)
+
+        response = await _post_token(
+            app_auth_v2,
+            {
+                **V2_GRANT,
+                "client_id": "client-a",
+                "client_signed_jwt": _signed_jwt(headers),
+            },
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert "kid (key ID) is required" in response.json()["detail"][0]["msg"]
+        assert fake_client.calls == []
+
+    async def test_v2_rejects_jwt_with_non_string_kid(self, monkeypatch):
+        fake_client = _token_client(monkeypatch)
+        # Built by hand, PyJWT refuses to encode a non-string kid
+        header = base64.urlsafe_b64encode(b'{"alg":"HS256","kid":123}').rstrip(b"=")
+        assertion = f"{header.decode()}.e30.c2ln"
+
+        response = await _post_token(
+            app_auth_v2,
+            {**V2_GRANT, "client_id": "client-a", "client_signed_jwt": assertion},
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert "kid (key ID) is required" in response.json()["detail"][0]["msg"]
+        assert fake_client.calls == []
+
+    async def test_v2_forwards_jwt_with_kid(self, monkeypatch):
+        fake_client = _token_client(monkeypatch)
+        assertion = _signed_jwt({"kid": "client-a-key-1"})
+
+        response = await _post_token(
+            app_auth_v2,
+            {**V2_GRANT, "client_id": "client-a", "client_signed_jwt": assertion},
+        )
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json()["access_token"] == "assertion-token"
+        assert fake_client.calls[0]["data"]["client_assertion"] == assertion
+
+    async def test_v2_leaves_unknown_kid_to_keycloak(self, monkeypatch):
+        """SDEP checks presence only, Keycloak rejects a kid that matches no key."""
+        fake_client = _token_client(monkeypatch, status_code=400)
+
+        response = await _post_token(
+            app_auth_v2,
+            {
+                **V2_GRANT,
+                "client_id": "client-a",
+                "client_signed_jwt": _signed_jwt({"kid": "unknown"}),
+            },
+        )
+
+        assert response.status_code == status.HTTP_401_UNAUTHORIZED
+        assert len(fake_client.calls) == 1
+
+    async def test_v2_leaves_undecodable_jwt_to_keycloak(self, monkeypatch):
+        fake_client = _token_client(monkeypatch, status_code=400)
+
+        response = await _post_token(
+            app_auth_v2,
+            {
+                **V2_GRANT,
+                "client_id": "client-a",
+                "client_signed_jwt": "signed.jwt.assertion",
+            },
+        )
+
+        assert response.status_code == status.HTTP_401_UNAUTHORIZED
+        assert (
+            fake_client.calls[0]["data"]["client_assertion"] == "signed.jwt.assertion"
+        )
+
+    async def test_v2_secret_credentials_need_no_kid(self, monkeypatch):
+        fake_client = _token_client(monkeypatch)
+        _enable_client_credentials_flow(monkeypatch)
+
+        response = await _post_token(
+            app_auth_v2,
+            {**V2_GRANT, "client_id": "client-a", "client_secret": "secret-a"},
+        )
+
+        assert response.status_code == status.HTTP_200_OK
+        assert fake_client.calls[0]["data"]["client_secret"] == "secret-a"
+
+    @pytest.mark.parametrize(
+        "grant",
+        [{}, {"grant_type": "password"}],
+        ids=["missing", "other-grant"],
+    )
+    async def test_v2_requires_client_credentials_grant_type(self, monkeypatch, grant):
+        fake_client = _token_client(monkeypatch)
+
+        response = await _post_token(
+            app_auth_v2,
+            {
+                **grant,
+                "client_id": "client-a",
+                "client_signed_jwt": _signed_jwt({"kid": "k1"}),
+            },
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json()["detail"] == [
+            {
+                "msg": "grant_type must be client_credentials",
+                "type": "validation_error",
+                "loc": ["body", "grant_type"],
+            }
+        ]
+        assert fake_client.calls == []
+
+    async def test_v1_ignores_grant_type(self, monkeypatch):
+        """v1 accepts a missing or other grant_type, and asks Keycloak for client_credentials."""
+        fake_client = _token_client(monkeypatch)
+
+        response = await _post_token(
+            app_auth_v1,
+            {
+                "grant_type": "password",
+                "client_id": "client-a",
+                "client_signed_jwt": _signed_jwt(),
+            },
+        )
+
+        assert response.status_code == status.HTTP_200_OK
+        assert fake_client.calls[0]["data"]["grant_type"] == "client_credentials"
+
+    async def test_v1_still_accepts_jwt_without_kid(self, monkeypatch):
+        fake_client = _token_client(monkeypatch)
+        assertion = _signed_jwt()
+
+        response = await _post_token(
+            app_auth_v1, {"client_id": "client-a", "client_signed_jwt": assertion}
+        )
+
+        assert response.status_code == status.HTTP_200_OK
+        assert fake_client.calls[0]["data"]["client_assertion"] == assertion

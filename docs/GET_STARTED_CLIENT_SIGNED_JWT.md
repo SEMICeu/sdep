@@ -410,6 +410,13 @@ Explanation:
 
 [1] This identifies the intended recipient of the JWT (the authorization server, e.g. Keycloak)
 
+Always put the `kid` in the JWT header:
+
+- Auth v1 (`/api/auth/v1/token`) accepts a JWT without `kid`, but then Keycloak picks the first key that matches, which fails during a key rotation (see [Step 11: Key rotation (as admin)](#step-11-key-rotation-as-admin))
+- Auth v2 (`/api/auth/v2/token`, alpha) rejects a JWT without `kid` with `400`
+- Auth v2 also requires `grant_type=client_credentials`, and rejects a missing or other value with `400`. Auth v1 ignores `grant_type`
+- SDEP checks only that a `kid` is there, Keycloak rejects a `kid` that matches none of your keys (`401`)
+
 ---
 
 ### 4c. PRD
@@ -1045,7 +1052,7 @@ This allows integration partners to replace their signing keys without interrupt
 
 - No immediate changes will be required to your existing integration.
 - During a key rotation, both the old and new keys will be supported temporarily.
-- Your JWTs must include the correct `kid` during rotation to identify the signing key (supplying a `kid` is yet optional)
+- Your JWTs must include the correct `kid` during rotation to identify the signing key (required in Auth v2, still optional in Auth v1)
 - We will coordinate the rotation with you to avoid service interruptions.
 
 **Disclaimer**:

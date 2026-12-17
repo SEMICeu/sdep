@@ -284,7 +284,9 @@ async def create_area(
             session, ca_id, area_name, regulation, filename, filedata
         )
     elif await refused_ids(session, AreaIdentity, [area_id]):
-        raise ApplicationValidationError(uuid_required_message("areaId", area_id))
+        raise ApplicationValidationError(
+            uuid_required_message("areaId", area_id), loc=["body", "areaId"]
+        )
 
     # Claim the areaId for this CA (locks it). An areaId has one owner: another
     # CA must not version, take over or share it (see models/identity.py).
@@ -293,7 +295,8 @@ async def create_area(
     )
     if owners[area_id] != competent_authority.competent_authority_id:
         raise DuplicateResourceError(
-            f"areaId '{area_id}' is already in use by another competent authority"
+            f"areaId '{area_id}' is already in use by another competent authority",
+            loc=["body", "areaId"],
         )
 
     # Mark the current version as ended, or refuse a deactivated areaId

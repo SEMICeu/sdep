@@ -32,6 +32,7 @@ sequenceDiagram
     participant STR as STR
     participant SDEP as SDEP
     end
+    participant LSA as LSA
     participant CA as CA
     participant H as Host
     participant LMA as LMA
@@ -42,7 +43,7 @@ sequenceDiagram
     Note over STR: 2. For each regulated area:<br/>randomly select x% of listings [1]<br/>(across all accommodation types) [2]
 
     STR->>SDEP: 3. POST: listings
-    Note over SDEP: 4. Screen listings<br/>and flag [3] where applicable
+    LSA->>SDEP: 4. Screen listings<br/>and flag where applicable [3]
     STR->>SDEP: 5. GET: listings (flagged)
     STR->>SDEP: 6. POST: listings (acknowledged) [4]
     STR-->>H: 7. Inform when not compliant<br/>(outside scope of SDEP)
@@ -60,6 +61,7 @@ Legend:
 
 - **STR** - Short-Term Rental Platform
 - **SDEP** - Single Digital Entry Point
+- **LSA** - [Listing Screening Authority](./DEFINITIONS.md#listing-screening-authority-lsa)
 - **CA** - Competent Authority
 - **Host** - Short-Term Rental [Host](./HOST_FUNC.md)
 - **LMA** - Listing Monitoring Authority
@@ -69,12 +71,15 @@ Legend:
 
 Footnotes:
 
-- 2.[1] x% of listings = listings with addresses located within the regulated area (and repeat this for each regulated area).
-- 2.[2] All accommodation types = short-term rentals, hotels, hostels, ...
-- 4.[3] For example: a listing registration number and its address mismatch the corresponding record in a registration system.
-- 6.[4] Assume there is no need to further enrich the data (such as agree/dispute/remark).
-- 8.[5] These are the acknowledged listings with addresses located within a regulated area for which the CA is responsible.
-- 11.[6] For example: when the number of randomly selected listings is insufficient.
+- [1] x% of listings = listings with addresses located within the regulated area (and repeat this for each regulated area).
+- [2] All accommodation types = short-term rentals, hotels, hostels, ...
+- [3] Examples:
+  - A listing is declared as a short-term rental, but it appears to be a hotel.
+  - A listing contains a registration number that is unknown.
+  - A listing contains a registration number and an address, but these do not match in the external registration system.
+- [4] Assume there is no need to further enrich the data (such as agree/dispute/remark).
+- [5] These are the acknowledged listings with addresses located within a regulated area for which the CA is responsible.
+- [6] For example: when the number of randomly selected listings is insufficient.
 
 ---
 
@@ -176,12 +181,12 @@ To be discussed:
 
 | Context                                                           | Issue                                                       | Proposal                                              | Verdict |
 | ----------------------------------------------------------------- | ----------------------------------------------------------- | ----------------------------------------------------- | ------- |
-| GitHub issues                                                     | **[4]**                                                     |                                                       |         |
+| GitHub issues                                                     | **[1]**                                                     |                                                       |         |
 | Address screening                                                 | How to match a listing address within a registration system | Literal, not fuzzy (but do match case-insensitively?) |         |
 | A listing is selected and flagged again in a subsequent screening | The host gets double notified, how to manage this           | This is a CA responsibility                           |         |
 | Platform acknowledges flagged listing and wants to inform host    | Do we want to insert an extra CA-acknowledgement?           |                                                       |         |
 
-[4] https://github.com/SEMICeu/sdep/issues
+[1] https://github.com/SEMICeu/sdep/issues
 
 | Issue#                                          | Description                                 | Proposal                                         |
 | ----------------------------------------------- | ------------------------------------------- | ------------------------------------------------ |

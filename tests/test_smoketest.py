@@ -9,7 +9,7 @@
 # Smoke test for audit-excluded endpoints (SKIP_PATHS).
 # These endpoints are safe for production: read-only, no authentication, no test data.
 # Expects BACKEND_BASE_URL environment variable to be set. Set API_ALPHA_ENABLED=false
-# for PRD: the alpha endpoints must then return 404 (see docs/API_TECH.md).
+# for production: the alpha endpoints must then return 404 (see docs/API_TECH.md).
 # Keep in sync with SKIP_PATHS in backend/app/security/audit.py
 # (guarded by test_skip_paths_are_complete in backend/tests/security/test_audit.py).
 
@@ -28,6 +28,8 @@ ENDPOINTS = (
     "/api/health",
     "/api/auth/v1/openapi.json",
     "/api/auth/v1/docs",
+    "/api/auth/v2/openapi.json",
+    "/api/auth/v2/docs",
     "/api/ca/v1/openapi.json",
     "/api/ca/v1/docs",
     "/api/ca/v2/openapi.json",
@@ -42,19 +44,23 @@ ENDPOINTS = (
     "/api/lma/v2/docs",
     "/api/ama/v1/openapi.json",
     "/api/ama/v1/docs",
+    "/api/ama/v2/openapi.json",
+    "/api/ama/v2/docs",
     "/api/sta/v1/openapi.json",
     "/api/sta/v1/docs",
     "/api/sta/v2/openapi.json",
     "/api/sta/v2/docs",
 )
 
-# The alpha versions, served up to PRE only. Keep in sync with the status in
+# The alpha versions, not served in production. Keep in sync with the status in
 # backend/app/api/domain_registry.py.
 ALPHA_PREFIXES = (
+    "/api/auth/v2/",
     "/api/ca/v2/",
     "/api/str/v2/",
     "/api/lsa/v2/",
     "/api/lma/v2/",
+    "/api/ama/v2/",
     "/api/sta/v2/",
 )
 

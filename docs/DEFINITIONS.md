@@ -82,9 +82,9 @@ The process of regulating listings in accordance with Regulation (EU) 2024/1028.
 
 ## Listing screening authority (LSA)
 
-An internal SDEP component that screens the listings submitted by platforms (random checks) and raises flags, for example when a registration number is unknown or expired.
+An entity that screens the listings submitted by platforms (random checks) and raises flags, for example when a registration number is unknown or expired.
 
-*In SDEP-NL: part of the SDEP implementation, optionally backed by an external registration system.*
+*Country-specific: this can (partly) be SDEP itself, or it can be an external party.*
 
 ## Online travel agency (OTA)
 

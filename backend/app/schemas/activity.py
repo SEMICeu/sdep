@@ -14,8 +14,9 @@ from pydantic import (
     Field,
     TypeAdapter,
     ValidationError,
+    ValidationInfo,
+    field_validator,
     model_serializer,
-    model_validator,
 )
 from pydantic_extra_types.country import CountryAlpha3
 
@@ -175,15 +176,22 @@ class ActivityRequest(BaseModel):
         examples=[["NLD", "NLD", "DEU", "BEL"]],
     )  # Attribute
 
-    @model_validator(mode="after")
-    def validate_guest_cardinality(self) -> ActivityRequest:
+    # A field validator, not a model validator: the error then has loc
+    # ["countryOfGuests"], the field to fix. A model validator gives no loc (null).
+    @field_validator("country_of_guests")
+    @classmethod
+    def validate_guest_cardinality(
+        cls, country_of_guests: list[str], info: ValidationInfo
+    ) -> list[str]:
         """Enforce DATAMODEL class constraint: numberOfGuests == len(countryOfGuests)."""
-        if len(self.country_of_guests) != self.number_of_guests:
+        number_of_guests = info.data.get("number_of_guests")
+        # numberOfGuests is declared first; when it is invalid, its own error suffices
+        if number_of_guests is not None and len(country_of_guests) != number_of_guests:
             raise ValueError(
-                f"numberOfGuests ({self.number_of_guests}) must equal the number of "
-                f"elements in countryOfGuests ({len(self.country_of_guests)})"
+                f"numberOfGuests ({number_of_guests}) must equal the number of "
+                f"elements in countryOfGuests ({len(country_of_guests)})"
             )
-        return self
+        return country_of_guests
 
     temporal: CommonTemporalRequest = Field(
         ...,

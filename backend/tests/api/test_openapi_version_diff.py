@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -20,10 +21,15 @@ from tests.api.test_openapi_schema_frozen import snapshot_path
 
 DIFF_PATH = Path(__file__).resolve().parents[3] / "docs" / "API_DIFF_TECH.md"
 
+# A Markdown link without a scheme, e.g. "[STR v2](../v2/docs)"
+_RELATIVE_LINK = re.compile(r"\[([^\]]+)\]\((?![a-z]+:)[^)]+\)")
+
 # Consecutive version pairs to document. One line per additional pair.
 VERSION_PAIRS: tuple[tuple[str, str], ...] = (
+    ("auth_v1", "auth_v2"),
     ("ca_v1", "ca_v2"),
     ("str_v1", "str_v2"),
+    ("ama_v1", "ama_v2"),
     ("sta_v1", "sta_v2"),
 )
 
@@ -96,6 +102,118 @@ def _by_name(operation: dict[str, Any]) -> dict[str, dict[str, Any]]:
     }
 
 
+def _code_list(values: list[str]) -> str:
+    return ", ".join(f"`{value}`" for value in values)
+
+
+def _schema_labels(part: dict[str, Any]) -> str:
+    """Schema names in the `content` of a request body or response."""
+    labels = {
+        _type_label(media.get("schema", {}))
+        for media in part.get("content", {}).values()
+    }
+    return _code_list(sorted(labels)) or "none"
+
+
+def _diff_content(label: str, old: dict[str, Any], new: dict[str, Any]) -> list[str]:
+    if old.get("content") == new.get("content"):
+        return []
+    old_labels, new_labels = _schema_labels(old), _schema_labels(new)
+    if old_labels != new_labels:
+        return [f"Changed the schema of {label} from {old_labels} to {new_labels}"]
+    return [f"Changed the content of {label}"]
+
+
+def _diff_request_body(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
+    changes: list[str] = []
+    if bool(old.get("required")) != bool(new.get("required")):
+        state = "required" if new.get("required") else "optional"
+        changes.append(f"Made the request body {state}")
+    changes += _diff_content("the request body", old, new)
+    if old.get("description") != new.get("description"):
+        changes.append("Updated the description of the request body")
+    return changes
+
+
+def _diff_responses(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
+    """Say what changed in the responses, and group the codes with the same change."""
+    added, removed = sorted(set(new) - set(old)), sorted(set(old) - set(new))
+    shared = sorted(set(old) & set(new))
+
+    changes = [f"Added the `{code}` response" for code in added]
+    changes += [f"Removed the `{code}` response" for code in removed]
+
+    # {(verb, codes): headers}, so headers with the same change share one line
+    header_codes: dict[tuple[str, str], list[str]] = {}
+    for code in shared:
+        old_headers = old[code].get("headers", {})
+        new_headers = new[code].get("headers", {})
+        for name in sorted(set(old_headers) | set(new_headers)):
+            if old_headers.get(name) == new_headers.get(name):
+                continue
+            verb = (
+                "Added"
+                if name not in old_headers
+                else "Removed"
+                if name not in new_headers
+                else "Changed"
+            )
+            header_codes.setdefault((verb, name), []).append(code)
+
+    grouped: dict[tuple[str, tuple[str, ...]], list[str]] = {}
+    for (verb, name), codes in header_codes.items():
+        grouped.setdefault((verb, tuple(codes)), []).append(name)
+    for (verb, codes), names in grouped.items():
+        if len(codes) > 1 and list(codes) == shared and not added:
+            where = "every response"
+        else:
+            plural = "s" if len(codes) > 1 else ""
+            where = f"the {_code_list(list(codes))} response{plural}"
+        noun = "header" if len(names) == 1 else "headers"
+        preposition = {"Added": "to", "Removed": "from", "Changed": "in"}[verb]
+        changes.append(f"{verb} the {noun} {_code_list(names)} {preposition} {where}")
+
+    for code in shared:
+        label = f"the `{code}` response"
+        changes += _diff_content(label, old[code], new[code])
+        if old[code].get("description") != new[code].get("description"):
+            changes.append(
+                f'Updated the description of {label}: "{new[code].get("description")}"'
+            )
+        # Anything else (e.g. `links`) is at least mentioned, so no change goes unseen
+        told = ("headers", "content", "description")
+        if {k: v for k, v in old[code].items() if k not in told} != {
+            k: v for k, v in new[code].items() if k not in told
+        }:
+            changes.append(f"Changed {label}")
+
+    return changes
+
+
+def _requirement_label(requirement: dict[str, list[str]]) -> str:
+    """One security requirement: its scheme, and the roles it lists."""
+    return " and ".join(
+        f"`{scheme}`" + (f" with the roles {_code_list(roles)}" if roles else "")
+        for scheme, roles in requirement.items()
+    )
+
+
+def _diff_security(
+    old: list[dict[str, list[str]]], new: list[dict[str, list[str]]]
+) -> list[str]:
+    changes = [
+        f"Added the security requirement {_requirement_label(requirement)}"
+        for requirement in new
+        if requirement not in old
+    ]
+    changes += [
+        f"Removed the security requirement {_requirement_label(requirement)}"
+        for requirement in old
+        if requirement not in new
+    ]
+    return changes
+
+
 def _diff_operation(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
     """Return one sentence per difference between two versions of the same operation."""
     changes: list[str] = []
@@ -127,23 +245,11 @@ def _diff_operation(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
             name, old_parameter.get("schema", {}), new_parameter.get("schema", {})
         )
 
-    if old.get("requestBody") != new.get("requestBody"):
-        changes.append("Changed the request body")
-
-    old_responses, new_responses = old.get("responses", {}), new.get("responses", {})
-
-    for code in sorted(set(new_responses) - set(old_responses)):
-        changes.append(f"Added the `{code}` response")
-
-    for code in sorted(set(old_responses) - set(new_responses)):
-        changes.append(f"Removed the `{code}` response")
-
-    for code in sorted(set(old_responses) & set(new_responses)):
-        if old_responses[code] != new_responses[code]:
-            changes.append(f"Changed the `{code}` response")
-
-    if old.get("security") != new.get("security"):
-        changes.append("Changed the security requirements")
+    changes += _diff_request_body(
+        old.get("requestBody", {}), new.get("requestBody", {})
+    )
+    changes += _diff_responses(old.get("responses", {}), new.get("responses", {}))
+    changes += _diff_security(old.get("security", []), new.get("security", []))
 
     if old.get("summary") != new.get("summary"):
         changes.append("Updated the endpoint summary")
@@ -357,6 +463,46 @@ def _table_of_contents(body: list[str]) -> list[str]:
     return toc
 
 
+def _section(heading: str, content: list[str]) -> list[str]:
+    """Render one `###` section. Always present, so every version pair reads the same."""
+    return ["---", "", f"### {heading}", "", *(content or ["No changes."]), ""]
+
+
+def _modified_operations(
+    modified: list[tuple[tuple[str, str], list[str]]],
+) -> list[str]:
+    """Render the changes per operation. A change in all of them is told only once."""
+    common: list[str] = []
+    if len(modified) > 1:
+        common = [
+            change
+            for change in modified[0][1]
+            if all(change in changes for _, changes in modified)
+        ]
+
+    blocks: list[tuple[str, list[str]]] = []
+    if common:
+        blocks.append(("All modified operations", common))
+    only_common = [
+        f"`{method} {path}`"
+        for (method, path), changes in modified
+        if all(change in common for change in changes)
+    ]
+    if only_common:
+        blocks.append(("Operations with only these changes", only_common))
+    for (method, path), changes in modified:
+        own = [change for change in changes if change not in common]
+        if own:
+            blocks.append((f"`{method} {path}`", own))
+
+    lines: list[str] = []
+    for title, items in blocks:
+        if lines:
+            lines.append("")
+        lines += ["---", "", f"**{title}**", "", *(f"- {item}" for item in items)]
+    return lines
+
+
 def _render_pair(old_name: str, new_name: str) -> list[str]:
     return _render_body(
         _load(old_name),
@@ -430,42 +576,38 @@ def _render_body(
     )
     lines.append("")
 
-    if added or removed:
-        lines += ["---", "", "### Added and removed operations", ""]
-        for method, path in added:
-            lines.append(f"- Added `{method} {path}`")
-        for method, path in removed:
-            lines.append(f"- Removed `{method} {path}`")
-        lines.append("")
+    operation_lines = [f"- Added `{method} {path}`" for method, path in added]
+    operation_lines += [f"- Removed `{method} {path}`" for method, path in removed]
+    lines += _section("Added and removed operations", operation_lines)
 
-    if modified:
-        lines += ["---", "", "### Modified operations", ""]
-        for (method, path), changes in modified:
-            lines += ["---", "", f"**`{method} {path}`**", ""]
-            lines += [f"- {change}" for change in changes]
-            lines.append("")
+    lines += _section("Modified operations", _modified_operations(modified))
 
-    if schemas["added"] or schemas["removed"] or schemas["modified"]:
-        lines += ["---", "", "### Component schemas", ""]
-        for name in schemas["added"]:
-            lines.append(f"- Added `{name}`")
-        for name in schemas["removed"]:
-            lines.append(f"- Removed `{name}`")
-        old_schemas = old["components"]["schemas"]
-        new_schemas = new["components"]["schemas"]
-        for name in schemas["modified"]:
-            lines.append(f"- Changed `{name}`")
-            for change in _diff_schema(old_schemas[name], new_schemas[name]):
-                lines.append(f"  - {change}")
-        lines.append("")
+    schema_lines = [f"- Added `{name}`" for name in schemas["added"]]
+    schema_lines += [f"- Removed `{name}`" for name in schemas["removed"]]
+    for name in schemas["modified"]:
+        schema_lines.append(f"- Changed `{name}`")
+        schema_lines += [
+            f"  - {change}"
+            for change in _diff_schema(
+                old["components"]["schemas"][name], new["components"]["schemas"][name]
+            )
+        ]
+    lines += _section("Component schemas", schema_lines)
 
+    description_lines: list[str] = []
     old_description = old.get("info", {}).get("description", "")
     new_description = new.get("info", {}).get("description", "")
     if old_description != new_description:
-        lines += ["---", "", "### API description", ""]
-        lines.append(f"- {old_label}: {old_description}")
-        lines.append(f"- {new_label}: {new_description}")
-        lines.append("")
+        # A description holds paragraphs and a list, indent it under its bullet
+        for label, text in ((old_label, old_description), (new_label, new_description)):
+            # A relative link points into the served docs, keep only its text here
+            text = _RELATIVE_LINK.sub(r"\1", text)
+            first, *rest = text.split("\n")
+            if label == new_label:
+                description_lines.append("")  # Items with paragraphs make a loose list
+            description_lines.append(f"- {label}: {first}")
+            description_lines += [f"  {line}" if line else "" for line in rest]
+    lines += _section("API description", description_lines)
 
     return lines
 
@@ -606,7 +748,69 @@ class TestDiffOperation:
 
         assert _diff_operation(old, new) == [
             "Added the `404` response",
-            "Changed the `200` response",
+            'Updated the description of the `200` response: "Changed"',
+        ]
+
+    def test_response_headers_are_grouped_by_response(self) -> None:
+        """The same header on every response is one line, not one line per response."""
+        old = {"responses": {"200": {}, "503": {"headers": {"Old": {}}}}}
+        new = {
+            "responses": {
+                "200": {"headers": {"A": {}, "B": {}}},
+                "503": {"headers": {"A": {}, "B": {}, "Retry-After": {}}},
+            }
+        }
+
+        assert _diff_operation(old, new) == [
+            "Added the headers `A`, `B` to every response",
+            "Removed the header `Old` from the `503` response",
+            "Added the header `Retry-After` to the `503` response",
+        ]
+
+    def test_other_response_change_is_still_mentioned(self) -> None:
+        old = {"responses": {"200": {}}}
+        new = {"responses": {"200": {"links": {"next": {}}}}}
+
+        assert _diff_operation(old, new) == ["Changed the `200` response"]
+
+    def test_header_on_some_responses_names_them(self) -> None:
+        old = {"responses": {"200": {}, "400": {}, "503": {}}}
+        new = {
+            "responses": {
+                "200": {"headers": {"A": {}}},
+                "400": {"headers": {"A": {}}},
+                "503": {},
+            }
+        }
+
+        assert _diff_operation(old, new) == [
+            "Added the header `A` to the `200`, `400` responses"
+        ]
+
+    def test_schema_change_of_request_and_response_is_spelled_out(self) -> None:
+        def body(name: str) -> dict[str, Any]:
+            schema = {"$ref": f"#/components/schemas/{name}"}
+            return {"content": {"application/json": {"schema": schema}}}
+
+        old = {"requestBody": body("A"), "responses": {"200": body("B")}}
+        new = {
+            "requestBody": body("A2") | {"required": True},
+            "responses": {"200": body("B2")},
+        }
+
+        assert _diff_operation(old, new) == [
+            "Made the request body required",
+            "Changed the schema of the request body from `A` to `A2`",
+            "Changed the schema of the `200` response from `B` to `B2`",
+        ]
+
+    def test_security_requirement_names_its_roles(self) -> None:
+        old = {"security": [{"OAuth2": []}]}
+        new = {"security": [{"Bearer": ["sdep_ca", "sdep_read"]}]}
+
+        assert _diff_operation(old, new) == [
+            "Added the security requirement `Bearer` with the roles `sdep_ca`, `sdep_read`",
+            "Removed the security requirement `OAuth2`",
         ]
 
     def test_parameter_default_and_nullability_changes_are_spelled_out(self) -> None:
@@ -671,6 +875,23 @@ class TestDiffDocument:
 
         assert "- Added `GET /areas`" in rendered
         assert "- Removed `GET /activities`" in rendered
+
+    def test_change_in_all_operations_is_told_once(self) -> None:
+        rendered = _modified_operations(
+            [
+                (("GET", "/areas"), ["Shared"]),
+                (("POST", "/areas"), ["Shared", "Own"]),
+            ]
+        )
+
+        assert [line for line in rendered if line and line != "---"] == [
+            "**All modified operations**",
+            "- Shared",
+            "**Operations with only these changes**",
+            "- `GET /areas`",
+            "**`POST /areas`**",
+            "- Own",
+        ]
 
     def test_changed_component_schema_is_listed(self) -> None:
         old = _spec(_activities(), {"Activity": {"type": "object"}})
@@ -748,12 +969,19 @@ class TestDiffDocument:
 
         assert _diff_schema(old, new) == ["Property `url`: removed `maxLength` `128`"]
 
-    def test_identical_specs_render_only_the_summary(self) -> None:
+    def test_identical_specs_say_no_changes_in_every_section(self) -> None:
         spec = _spec(_activities([OPTIONAL_FILTER]), {"Activity": {"type": "object"}})
 
-        rendered = "\n".join(_render_body(spec, spec, "v1", "v2"))
+        lines = _render_body(spec, spec, "v1", "v2")
+        rendered = "\n".join(lines)
 
-        assert "###" not in rendered
+        assert [line for line in lines if line.startswith("### ")] == [
+            "### Added and removed operations",
+            "### Modified operations",
+            "### Component schemas",
+            "### API description",
+        ]
+        assert lines.count("No changes.") == 4
         assert (
             "| Operations        | 0     | 0       | 0        | 1         |" in rendered
         )

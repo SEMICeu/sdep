@@ -31,6 +31,7 @@ BEARER_TOKEN_FILE = Path(os.getenv("TOKEN_FILE", "tmp/.bearer_token"))
 ALL = ("platforms", "competent-authorities", "areas")
 SERVED: dict[tuple[str, str], tuple[str, ...]] = {
     ("ama", "v1"): ALL,
+    ("ama", "v2"): ALL,
     ("sta", "v1"): ALL,
     ("sta", "v2"): ALL,
     ("lma", "v2"): ALL,

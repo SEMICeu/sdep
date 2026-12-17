@@ -12,7 +12,7 @@ FUNCTIONAL_ID_SECRET_DEV = "local-development-only-functional-id-secret"
 # Required, no default: a missing or empty DTAP stops the app, so the guards below
 # fail closed. Any name is allowed (Member States name their own environments), but
 # only DEV skips the secret check and only PRD refuses alpha versions. Locally it
-# comes from .env (DTAP=DEV), deployed from the ConfigMap.
+# comes from .env (DTAP=DEV), deployed from the environment.
 Dtap = Annotated[
     str,
     BeforeValidator(lambda v: v.upper() if isinstance(v, str) else v),
@@ -99,13 +99,13 @@ class Settings(BaseSettings):
         ),
     )
 
-    # Alpha API versions are served up to PRE only, never in PRD, so data written through
-    # a contract that may still change stays out of the production database. Off by
-    # default; see docs/API_TECH.md "Design".
+    # Alpha API versions are not served in production, so data written through a contract
+    # that may still change stays out of the production database. Off by default, see
+    # docs/API_TECH.md "Design".
     API_ALPHA_ENABLED: bool = Field(
         default=False,
         description=(
-            "Serve the alpha API versions. Disabled by default; only allow up to PRE. "
+            "Serve the alpha API versions. Disabled by default; do not enable in production. "
             "Refused when DTAP is PRD."
         ),
     )

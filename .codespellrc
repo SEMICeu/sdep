@@ -7,7 +7,8 @@ builtin = clear,rare,en_to_en-OX
 check-hidden = true
 # LICENSE.md: the official EUPL text, keep verbatim. Snapshots and PDFs: generated
 # from the code, which is checked itself. uv.lock: hashes and package names.
-skip = LICENSE.md,*.pdf,*.zip,*.png,*.snapshot.json,uv.lock
+# swagger-ui-*: files of Swagger UI, unchanged.
+skip = LICENSE.md,*.pdf,*.zip,*.png,*.snapshot.json,uv.lock,*/swagger-ui-*.*.*
 # Names that code and tools dictate: the CI/CD "artifacts" keyword, fastapi.routing,
 # CSS and terminal colors, FastAPI's Dependant class. "organizational" is Oxford
 # spelling (wrong in the builtin list). Listing type codes MIS, UNX. "activit(y/ies)".

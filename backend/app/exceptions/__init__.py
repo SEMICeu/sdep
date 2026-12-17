@@ -5,7 +5,9 @@ from .base import SDEPError
 from .business import (
     ApplicationValidationError,
     DuplicateResourceError,
+    FieldValidationError,
     InvalidOperationError,
+    MalwareDetectedError,
     ResourceNotFoundError,
 )
 from .infrastructure import (
@@ -21,8 +23,10 @@ __all__ = [
     "AuthorizationServerOperationalError",
     "DatabaseOperationalError",
     "DuplicateResourceError",
+    "FieldValidationError",
     "InvalidOperationError",
     "InvalidTokenError",
+    "MalwareDetectedError",
     "MalwareScannerOperationalError",
     "ResourceNotFoundError",
     "SDEPError",

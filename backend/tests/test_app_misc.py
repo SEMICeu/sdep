@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 
 import pytest
 from app.api.common.routers import health as health_router
 from app.api.common.routers import ping as ping_router
 from app.api.domain_registry import API_DOMAINS
+from app.main import PROBE_PATHS, lifespan, root
 from app.main import app as root_app
-from app.main import lifespan, root
 from app.security.audit_retention import audit_log_cleanup_loop
 from app.security.headers import SecurityHeadersMiddleware
 from fastapi import FastAPI, Response
@@ -168,3 +169,39 @@ async def test_audit_log_cleanup_loop_logs_success_and_continues_on_error(monkey
 
     assert any("deleted 2 expired rows" in message for message in infos)
     assert exceptions == ["Audit log cleanup cycle failed"]
+
+
+def _access_record(method: str, path: str, status: int) -> logging.LogRecord:
+    """A log record in the shape that uvicorn writes to its access log."""
+    return logging.LogRecord(
+        name="uvicorn.access",
+        level=logging.INFO,
+        pathname=__file__,
+        lineno=0,
+        msg='%s - "%s %s HTTP/%s" %d',
+        args=("10.0.0.1:12345", method, path, "1.1", status),
+        exc_info=None,
+    )
+
+
+@pytest.mark.parametrize("path", sorted(PROBE_PATHS))
+def test_access_log_drops_successful_probe(path):
+    """A successful probe leaves no line in the uvicorn access log."""
+    assert not logging.getLogger("uvicorn.access").filter(
+        _access_record("GET", path, 200)
+    )
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "status"),
+    [
+        ("GET", "/api/health", 503),  # Failed probe stays visible
+        ("GET", "/api/ping", 200),  # Other paths stay logged
+        ("POST", "/", 405),
+    ],
+)
+def test_access_log_keeps_other_requests(method, path, status):
+    # Logger.filter returns the record itself (Python 3.12+) when it is kept
+    assert logging.getLogger("uvicorn.access").filter(
+        _access_record(method, path, status)
+    )

@@ -31,7 +31,8 @@
             "examples": [
               "my-client-secret"
             ],
-            "title": "Client Secret"
+            "title": "Client Secret",
+            "writeOnly": true
           },
           "client_signed_jwt": {
             "anyOf": [
@@ -57,7 +58,7 @@
                 "type": "null"
               }
             ],
-            "description": "OAuth2 grant type (client_credentials)",
+            "description": "OAuth2 grant type. Ignored: SDEP always uses `client_credentials`",
             "examples": [
               "client_credentials"
             ],
@@ -69,6 +70,16 @@
       },
       "ErrorDetail": {
         "description": "Detail of a single error.",
+        "examples": [
+          {
+            "loc": [
+              "body",
+              "areaId"
+            ],
+            "msg": "Field required",
+            "type": "missing"
+          }
+        ],
         "properties": {
           "loc": {
             "anyOf": [
@@ -98,7 +109,7 @@
             "type": "string"
           },
           "type": {
-            "description": "Error type identifier",
+            "description": "Error type. One of these codes, or the Pydantic type of a field error (e.g. `missing`, `string_too_short`):\n\n- `authentication_error`: 401, the token is missing, invalid or expired\n- `authorization_error`: 403, the token lacks a required role\n- `not_found_error`: 404, the resource does not exist, or is not yours\n- `validation_error`: Invalid input, e.g. a query parameter or an upload\n- `business_logic_error`: A business rule is violated, e.g. an id of the wrong form\n- `regulation_error`: The area is not regulated for this kind of record\n- `duplicate_error`: 409, the id belongs to another owner, do not retry\n- `conflict_error`: 409, a concurrent request wrote the record first, retry\n- `service_unavailable`: 503, a dependency is down, retry later\n- `internal_error`: 500, an unexpected error\n- `server_error`: 5xx from an HTTP exception\n- `malware_detected`: 400, the upload may contain malware (v2)",
             "title": "Type",
             "type": "string"
           }
@@ -112,6 +123,16 @@
       },
       "ErrorResponse": {
         "description": "Standardized error response format.",
+        "examples": [
+          {
+            "detail": [
+              {
+                "msg": "Area with areaId '00000000-0000-0000-0000-000000000000' not found",
+                "type": "not_found_error"
+              }
+            ]
+          }
+        ],
         "properties": {
           "detail": {
             "description": "List of error details",
@@ -163,7 +184,7 @@
       "name": "Nationaal Coordinator SDEP",
       "url": "https://minvro.nl/"
     },
-    "description": "Authentication endpoints for machine-to-machine OAuth 2.0 Client Credentials flow via Keycloak. Status: stable.",
+    "description": "Authentication endpoints for machine-to-machine OAuth 2.0 Client Credentials flow via Keycloak.\n\nStatus: stable.\n\nSuperseded by [Auth v2](../v2/docs) (alpha).",
     "title": "SDEP - Auth API",
     "version": "<frozen-version>"
   },
@@ -171,7 +192,7 @@
   "paths": {
     "/token": {
       "post": {
-        "description": "Token endpoint for machine-to-machine authentication using OAuth 2.0 Client Credentials Grant. Supports HTTP Basic Authentication or form parameters (client_id/client_secret), and client-signed JWT (client_id/client_signed_jwt).",
+        "description": "Token endpoint for machine-to-machine authentication using OAuth 2.0 Client Credentials Grant. Supports HTTP Basic Authentication or form parameters (client_id/client_secret), and client-signed JWT (client_id/client_signed_jwt).\n\nSend one of these two sets of credentials, not both:\n\n- Client secret: `client_id` and `client_secret`, as form fields or as HTTP Basic Authentication (off in production)\n- Client-signed JWT: `client_id` and `client_signed_jwt`",
         "operationId": "post_auth_token",
         "requestBody": {
           "content": {
@@ -214,10 +235,24 @@
             "description": "Unauthorized - authentication failed"
           },
           "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
             "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed"
           },
           "503": {
-            "description": "Service Unavailable - temporarily unable to process requests due to overload, maintenance, or dependency issues (database/authorization server)"
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable - a dependency (database, authorization server, ...) is temporarily unavailable"
           }
         },
         "summary": "Get access token (JWT bearer)",

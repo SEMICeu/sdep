@@ -42,9 +42,12 @@ lsa        LSA     test_reference_data            v2  x    x    x    x    -
 lma        LMA     test_health_ping                -  x    x    x    x    -
 lma        LMA     test_lma_listings              v2  x    x    x    x    -
 lma        LMA     test_reference_data            v2  x    x    x    x    -
-# AMA has v1 only (no listings, so no v2), see AMA_V1 in backend/app/api/domain_registry.py
 ama        AMA     test_health_ping                -  x    x    x    x    -
 ama        AMA     test_ama_activities            v1  x    x    x    x    -
+ama        AMA     test_ama_activities            v2  x    x    x    x    -
 ama        AMA     test_reference_data            v1  x    x    x    x    -
+ama        AMA     test_reference_data            v2  x    x    x    x    -
+# A clean file and a test virus, through the API
+upload     CA1     test_malware_upload            v1  x    x    x    x    -
 # No client: the test logs in as all its parties by itself
 tenant     -       test_tenant_isolation           -  x    x    x    x    -

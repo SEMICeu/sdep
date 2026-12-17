@@ -79,4 +79,6 @@ USER 10001
 
 EXPOSE 8000
 
-CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --no-server-header"]
+# A proxy can reuse an idle connection just as uvicorn closes it (default after 5s),
+# and the client then gets a 502. So keep it open longer than the proxy does (nginx: 60s).
+CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --no-server-header --timeout-keep-alive 75"]

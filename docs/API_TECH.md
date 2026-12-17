@@ -21,9 +21,10 @@ This document describes the SDEP API.
   - [Contract](#contract)
   - [Actual versions](#actual-versions)
   - [Actual versions diff](#actual-versions-diff)
+  - [Classes of change](#classes-of-change)
   - [Operation ids](#operation-ids)
-  - [Implementation (addition)](#implementation-addition)
-  - [Implementation (deprecation)](#implementation-deprecation)
+  - [Implementation (additions)](#implementation-additions)
+  - [Implementation (deprecations)](#implementation-deprecations)
   - [Export](#export)
 - [Filtering](#filtering)
   - [Areas](#areas)
@@ -35,14 +36,16 @@ This document describes the SDEP API.
   - [Client errors](#client-errors)
   - [Server errors](#server-errors)
   - [Error response body](#error-response-body)
+  - [Response headers](#response-headers)
 - [OpenAPI vs Swagger UI](#openapi-vs-swagger-ui)
   - [OpenAPI](#openapi)
   - [Swagger UI](#swagger-ui)
   - [Are they interchangeable?](#are-they-interchangeable)
   - [Example](#example)
   - [Takeaways](#takeaways)
-- [NLgov REST API Design Rules](#nlgov-rest-api-design-rules)
-- [API gateway?](#api-gateway)
+- [OpenAPI compliance](#openapi-compliance)
+- [NLgov REST API Design Rules compliance](#nlgov-rest-api-design-rules-compliance)
+- [API gateway middleware?](#api-gateway-middleware)
   - [Motivation](#motivation)
   - [When](#when)
   - [Conclusion](#conclusion)
@@ -116,6 +119,7 @@ API-endpoints are exposed in the following domains:
 ### Authentication
 
 - `POST /api/auth/v1/token` - OAuth 2.0 token endpoint
+- `POST /api/auth/v2/token` - OAuth 2.0 token endpoint (alpha), requires `kid` in the header of a client-signed JWT, and `grant_type=client_credentials`
 
 Access follows the client's roles, see [Authentication and authorization (details)](./SECURITY.md#authentication-and-authorization-details) for more detail.
 
@@ -253,6 +257,12 @@ Read-only endpoints for the activity monitoring authority, the STA v1 activity r
 
 **Reference data** - `/api/ama/v1/platforms...`, `/api/ama/v1/competent-authorities...`, `/api/ama/v1/areas...`: list and count, see [Reference data](#reference-data)
 
+**v2**
+
+The same endpoints as v1, at `/api/ama/v2/...` (alpha). What differs is the contract of the v2 versions:
+
+- The required roles in the OpenAPI document, see **Required roles (v2)** in [OpenAPI compliance](#openapi-compliance)
+
 ---
 
 ### Statistics authority (STA)
@@ -319,12 +329,12 @@ A version embodies a lifecycle (metadata):
 - **Alpha**:
   - New functionality is introduced and may change.
   - Intended for early feedback
-  - It is deployed up to **PRE** only
-  - In the reference implementation (this repo), this controlled by `API_ALPHA_ENABLED` (to prevent test data from polluting PRD)
+  - It is not served in production, to keep test data out of the production database
+  - In the reference implementation (this repo), this is controlled by `API_ALPHA_ENABLED`
 - **Beta**:
   - Feature-complete and changed only as needed to reach stable.
   - Intended for early integration and feedback.
-  - It may be deployed to **PRD**.
+  - It may be served in production.
 - **Stable**:
   - Fully supported for production integrations.
   - Guarantees application [backward compatibility](./ARCHITECTURE_TECH.md#application-versioning) within the same API version.
@@ -411,6 +421,7 @@ Consequences:
 | lsa    | v2      | alpha  | Listing screening authority: pending listings + bulk screening results, reference data |
 | lma    | v2      | alpha  | Read-only listing monitoring API, every lifecycle status, reference data               |
 | ama    | v1      | stable | Read-only activity monitoring API (the STA read, own role), reference data             |
+| ama    | v2      | alpha  | As v1, with the v2 error and role rules                                                |
 | sta    | v1      | stable | Read-only statistics API: activities, reference data                                   |
 | sta    | v2      | alpha  | Read-only statistics API: activities, listings (random checks), reference data         |
 
@@ -422,7 +433,58 @@ The differences between consecutive API versions are generated from the committe
 
 In short: CA v2 is CA v1 plus the acknowledged-listings read and the platform reads. STR v2 is STR v1 plus the listing endpoints (random checks). STA v2 is STA v1 plus the listing endpoints (random checks). No changes to the paths or authorization shared with the previous version. See [Listings](#listings) and [Activities](#activities) for the filter parameters.
 
-Each version also carries its own cross-version note in the OpenAPI `info.description`, so it is visible at the top of that version's Swagger UI without leaving the API.
+Each version also carries its own cross-version note in the OpenAPI `info.description`, so it is visible at the top of that version's Swagger UI without leaving the API:
+
+- A version that supersedes another lists its changes in two lists, "breaking" and "non-breaking", see [Classes of change](#classes-of-change)
+- An empty list says "None"
+- The same order in every version:
+  1. The renamed `operationId`s
+  2. The changes that the v2 versions share: the required roles (not in Auth v2, its token endpoint needs no role), then the response headers
+  3. The changes that are specific to that version
+- The first version of a domain above v1 (e.g. LSA v2) says so in both lists
+- A superseded version points at its successor
+- The lists come from `breaking_changes` and `non_breaking_changes` in `backend/app/api/domain_registry.py`
+
+---
+
+### Classes of change
+
+A change to an existing version falls in one of three classes. The class decides in which lifecycle status the change is allowed, see [Design](#design).
+
+| Class                | Example                                 | Alpha | Beta    | Stable      |
+| -------------------- | --------------------------------------- | ----- | ------- | ----------- |
+| Spec-only correction | Declare a 403 body that the code sends  | Yes   | Yes     | Yes         |
+| Additive behaviour   | `Sunset` header on a deprecated version | Yes   | Yes     | Yes **[1]** |
+| Breaking change      | A new error `type`, a removed field     | Yes   | **[2]** | No **[3]**  |
+
+[1] Clients ignore a header that they do not know, so existing clients keep working.
+
+[2] Only as needed to reach stable, e.g. a field that early integrators find ambiguous is renamed, before the version is promoted. New functionality goes into alpha instead.
+
+[3] Goes into the alpha version of that domain, or into a new version. A deprecated version is treated as stable: it keeps its contract, see [Implementation (deprecations)](#implementation-deprecations).
+
+Definitions:
+
+- **Spec-only correction**: the OpenAPI document changes, the behaviour stays the same. The document then describes what the code already does, e.g. a response, a body schema, an example, a description, or a header that is already sent
+- **Additive behaviour**: the behaviour changes, but a client that does not use the change works as before
+- **Breaking change**: a client that worked before may fail, e.g. a removed or renamed field, a changed type or meaning, a new status code for an existing case
+
+For generated clients, these also count as breaking:
+
+- An `enum` on a free string, a generated client then rejects an unknown value
+- A new `required` field, that the server does not enforce yet
+
+Non-breaking, but every generated client must be regenerated:
+
+- Behaviour stays the same, so a client that is not regenerated keeps working
+- A regenerated client may need a change in the code that uses it
+- Examples:
+  - A change to the security schemes or security requirements, e.g. a new scheme next to the existing one: a client generator builds its authentication code from these parts, so a regenerated client may pass its token in another way
+  - An `operationId` rename: a client generator turns the `operationId` into a method name, so the code that calls the method needs the new name
+  - A renamed schema `title`: a client generator may turn the `title` into a type name, so the code that uses the type needs the new name
+- The change notes of a version mark it "(all generated clients must be regenerated)"
+
+Routers and exception handlers are shared between versions, e.g. `ca/routers/areas.py` serves CA v1 and CA v2, and `create_domain_app` registers the same handlers in every sub-app. So a breaking change in shared code needs a switch per version, e.g. a field per version in `domain_registry.py`.
 
 ---
 
@@ -431,18 +493,19 @@ Each version also carries its own cross-version note in the OpenAPI `info.descri
 Every operation carries an explicit `operationId`, which client code generators turn into a method name.
 
 - Operations that a new version redefines carry a `VN` suffix from v2 onward, for example `getActivityByCompetentAuthorityV2` and `countActivitiesV2`. This keeps the ids unique across the versions that co-exist
-- Operations that a new version mounts unchanged keep a single id across versions. Four area operations (`postArea`, `countOwnAreas`, `getOwnArea`, `deleteOwnArea`) are shared by CA v1 and CA v2 and are therefore not suffixed; `getOwnAreas` is redefined in v2 (pagination default) and becomes `getOwnAreasV2`. STR v2 likewise redefines `getAreasV2` and `postActivitiesBulkV2` and shares `countAreas` and `getArea`
+- Operations that a new version mounts unchanged keep a single id across versions. Four area operations (`postArea`, `countOwnAreas`, `getOwnArea`, `deleteOwnArea`) are shared by CA v1 and CA v2 and are therefore not suffixed; `getOwnAreas` is redefined in v2 (at first for its pagination default, which v1 now shares) and becomes `getOwnAreasV2`. STR v2 likewise redefines `getAreasV2` and `postActivitiesBulkV2` and shares `countAreas` and `getArea`
 - Operations first introduced in a later version carry that version's suffix as well (`postListingsBulkV2`, `getListingsV2`, `getListingsByCompetentAuthorityV2`), so a later version that redefines them cannot clash
 
 A consequence is that the generated version diff reports an `operationId` change for the redefined operations. That is intended, not drift.
 
 ---
 
-### Implementation (addition)
+### Implementation (additions)
 
 Each domain is exposed as one or more independently-versioned FastAPI sub-applications,
 mounted side by side (e.g. `/api/ca/v1`, `/api/ca/v2`). A new version is additive:
-existing versions stay byte-compatible.
+an existing version only gets the changes that its status allows, see
+[Classes of change](#classes-of-change).
 
 Shared vs. version-specific code (CA domain as example):
 
@@ -481,7 +544,7 @@ Both are gated by the backend test suite: change an endpoint and the suite fails
 
 ---
 
-### Implementation (deprecation)
+### Implementation (deprecations)
 
 Deprecation retires an API version: it stays available and unchanged, but it is closed for new integrations and has an end date.
 
@@ -499,7 +562,7 @@ Rules:
 - A version is only deprecated once its successor is stable. Clients are never asked to migrate onto a contract that may still change.
 - A next version (N+1, alpha) may start from step 3 on, the short overlap in [Design](#design). Once the old version is removed (step 4), the table starts again with N as the old version and N+1 as the new one.
 - A deprecated version keeps its contract. Deprecation announces intent, it does not change behaviour.
-- Proposal, requires discussion in the technical working group: the deprecation period is at least **six months** between the `Sunset` announcement and removal, the transition period the Dutch government API guidance recommends (NLgov REST API Design Rules `/core/transition-period`). The `Sunset` header carries that fixed date. Measured use may extend the period, never shorten it: the audit log records the request path, so it shows how much a version is still called.
+- The deprecation period is at least **three months** between the `Sunset` announcement and removal, as agreed in the technical working group (TWG) on 2026-11-24. The short period keeps an overlap of three contracts (N-1, N and N+1, see [Design](#design)) as short as possible, if one arises. This fills in the transition period of the NLgov REST API Design Rules (`/core/transition-period`). The `Sunset` header carries that fixed date. Measured use may extend the period, never shorten it: the audit log records the request path, so it shows how much a version is still called.
 - Removal is a separate, later step.
 
 **Signals**
@@ -569,7 +632,7 @@ All provided filters are combined with AND semantics. `GET /listings` returns at
 
 ### Activities
 
-`GET /activities` and `GET /activities/count` are served by five domain versions. The router fixes the scope; the query string narrows it further. A filter that a domain may not use is simply not declared in its OpenAPI document.
+`GET /activities` and `GET /activities/count` are served by six domain versions. The router fixes the scope; the query string narrows it further. A filter that a domain may not use is simply not declared in its OpenAPI document.
 
 | Domain | Fixed scope                    | `createdAtFrom` / `createdAtTo` | `areaId` | `platformId` | `competentAuthorityId` |
 | ------ | ------------------------------ | ------------------------------- | -------- | ------------ | ---------------------- |
@@ -578,6 +641,7 @@ All provided filters are combined with AND semantics. `GET /listings` returns at
 | STA v1 | all authorities, all platforms | yes                             | yes      | yes          | yes                    |
 | STA v2 | all authorities, all platforms | yes                             | yes      | yes          | yes                    |
 | AMA v1 | all authorities, all platforms | yes                             | yes      | yes          | yes                    |
+| AMA v2 | all authorities, all platforms | yes                             | yes      | yes          | yes                    |
 
 - `createdAtFrom` / `createdAtTo`: inclusive bounds on `createdAt` (ISO 8601, UTC; no offset or another offset returns HTTP 400)
 - `areaId`, `platformId`, `competentAuthorityId`: exact match on a functional ID (invalid format: HTTP 400)
@@ -605,7 +669,7 @@ Rule: every ID that an API filters on can be looked up in that same API. So the 
 
 | Domain         | Platforms | Competent authorities | Areas                                           |
 | -------------- | --------- | --------------------- | ----------------------------------------------- |
-| AMA v1         | yes       | yes                   | yes                                             |
+| AMA v1, v2     | yes       | yes                   | yes                                             |
 | STA v1, v2     | yes       | yes                   | yes                                             |
 | LMA v2, LSA v2 | yes       | yes                   | yes                                             |
 | CA v2          | yes       | - (the caller itself) | own areas, see [CA](#competent-authority-ca)    |
@@ -633,17 +697,26 @@ Rule: every ID that an API filters on can be looked up in that same API. So the 
 
 | HTTP Status | Meaning               | When                                                                                                                                                                   |
 | ----------- | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 400         | Bad Request           | Invalid query parameters on a GET request (e.g. `offset=-1` or `limit=abc`), or missing client credentials                                                             |
-| 401         | Unauthorized          | Missing, invalid, or expired authentication token; missing required token claims (`client_id`, `client_name`)                                                          |
+| 400         | Bad Request           | Invalid query parameters on a GET request (e.g. `offset=-1` or `limit=abc`), missing client credentials, or malware found on `POST /areas` **[1]**                     |
+| 401         | Unauthorized          | Missing, invalid, or expired authentication token; missing required token claims (`client_id`, `client_name`) **[2]**                                                  |
 | 403         | Forbidden             | Authenticated but missing a required role (`sdep_ca`, `sdep_str`, `sdep_lsa`, `sdep_lma`, `sdep_ama`, `sdep_sta`, `sdep_read`, `sdep_write`)                           |
 | 404         | Not Found             | Requested resource does not exist, is unavailable, or has been deleted                                                                                                 |
-| 409         | Conflict              | Functional id of another owner (`duplicate_error`, do not retry); or a concurrent request wrote the same record first (`conflict_error`, retry) **[1]**                |
+| 409         | Conflict              | Functional id of another owner (`duplicate_error`, do not retry); or a concurrent request wrote the same record first (`conflict_error`, retry) **[3]**                |
 | 413         | Payload Too Large     | Upload exceeds the per-endpoint size limit (e.g. the CA area upload: above the 1 MiB file-size cap plus a small multipart envelope), checked before the body is parsed |
-| 422         | Unprocessable Content | Invalid request body on a POST request (e.g. missing required field) or business rule violation (e.g. start time > end time) **[2]**                                   |
+| 422         | Unprocessable Content | Invalid request body on a POST request (e.g. missing required field) or business rule violation (e.g. start time > end time) **[4]**                                   |
 
-[1] Retry only on HTTP `409` with `type: conflict_error`. A functional id (`areaId`, `listingId`, `activityId`) belongs to one owner, see [Identity](./DATAMODEL_TECH.md#identity): an id of another owner is `409` with `duplicate_error` on `POST /areas`, and an item NOK with `duplicate_error` in a bulk write. Bulk items also use `conflict_error` for a state conflict (e.g. "already screened"): that is an item result, not an HTTP `409`, and is not retried.
+[1] Malware found:
 
-[2] Also a new, supplied functional id that is not a lowercase UUID (`business_logic_error`): `422` on `POST /areas`, and an item NOK in a bulk write. In the reference implementation (this repo), this is controlled by `FUNCTIONAL_ID_UUID_REQUIRED` (default `true`), see [ID management](./ARCHITECTURE_TECH.md#id-management).
+- The malware scan runs after the format checks, see [Upload validation](./AREA_TECH.md#upload-validation)
+- Error type in v1: `validation_error`
+- Error type in v2: `malware_detected`, so a client can tell dangerous content apart from other invalid input
+- v1 keeps its type: a new value would break a client that matches on it, see [Classes of change](#classes-of-change)
+
+[2] A missing bearer header is checked before the request body is read, so it gets `401` before any `413` or `422`.
+
+[3] Retry only on HTTP `409` with `type: conflict_error`. A functional id (`areaId`, `listingId`, `activityId`) belongs to one owner, see [Identity](./DATAMODEL_TECH.md#identity): an id of another owner is `409` with `duplicate_error` on `POST /areas`, and an item NOK with `duplicate_error` in a bulk write. Bulk items also use `conflict_error` for a state conflict (e.g. "already screened"): that is an item result, not an HTTP `409`, and is not retried.
+
+[4] Also a new, supplied functional id that is not a lowercase UUID (`business_logic_error`): `422` on `POST /areas`, and an item NOK in a bulk write. In the reference implementation (this repo), this is controlled by `FUNCTIONAL_ID_UUID_REQUIRED` (default `true`), see [ID management](./ARCHITECTURE_TECH.md#id-management).
 
 ---
 
@@ -654,20 +727,133 @@ Rule: every ID that an API filters on can be looked up in that same API. So the 
 | 500         | Internal Server Error | Unexpected condition that prevented fulfilling the request (catch-all)                             |
 | 503         | Service Unavailable   | Database, authorization server (e.g. Keycloak) or malware scanner (ClamAV) temporarily unavailable |
 
+A `503` carries `Retry-After: 30`, the seconds to wait before a retry ([RFC 9110, section 10.2.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.3)):
+
+- A client that retries at once adds load to a dependency that is already down
+- SDEP cannot know when a dependency is back, so the value is fixed
+- Harmonized in the v2 contract, as agreed in the technical working group (TWG), see [#106](https://github.com/SEMICeu/sdep/issues/106) and [Response headers](#response-headers)
+- A client that ignores the header works as before (additive behaviour, see [Classes of change](#classes-of-change))
+
 For the mapping between application exceptions and HTTP status codes, see [Exceptions](ARCHITECTURE_TECH.md#exceptions) in the Technical Architecture document.
 
 ---
 
 ### Error response body
 
-Application errors (validation, authorization, business rules, and similar) use the standardized `Error.Response` schema (`ErrorResponse` in code, see `backend/app/schemas/error.py`): a JSON object whose `detail` is a list of error objects, each with `msg`, `type`, and an optional `loc`.
+Every error has a body, in the same format in every version:
 
-A few framework-level responses are produced by FastAPI's router before a request reaches application code, and these use FastAPI's default body shape instead, where `detail` is a plain string rather than the standardized list:
+- The OpenAPI document declares it on every 4xx and 5xx response
+- The v2 versions will move to RFC 9457 (Problem Details for HTTP APIs), agreed but not implemented yet, see **[6]** in [NLgov REST API Design Rules compliance](#nlgov-rest-api-design-rules-compliance)
+
+**`ErrorResponse`**
+
+Application errors (validation, authorization, business rules, and similar) use the `Error.Response` schema:
+
+- `ErrorResponse` in code, see `backend/app/schemas/error.py`
+- `Content-Type: application/json`
+- A JSON object whose `detail` is a list of errors, each with `msg`, `type`, and an optional `loc`
+- Every error at once, as NLgov `/core/error-handling/all-errors` asks
+
+A few responses come from FastAPI's router, before a request reaches application code. They use FastAPI's body, where `detail` is a plain string:
 
 - 405 Method Not Allowed (e.g. a write method on the read-only STA API)
 - Routing-level 404 Not Found (a path that matches no registered route)
 
-This is intentional and behaves identically across the CA, STR, and STA APIs.
+**Error types**
+
+The `type` of an error is a free string:
+
+- One of the SDEP codes, or the Pydantic type of a field error (e.g. `missing`)
+- The `Error.Detail` schema lists every SDEP code with its meaning, from one list in `backend/app/schemas/error.py`
+- A test checks that the code sends no type outside that list
+- No `enum`, on purpose: a generated client rejects a value that is not in an enum, so a new code would break it
+
+**Field location**
+
+`loc` names the field to fix, so a client can point its user at it.
+
+Form:
+
+- A request field: `["body", "<field>"]`, e.g. `["body", "areaId"]` on `POST /areas`, as FastAPI does for its own validation
+- A field of a bulk item: `["<field>"]`, relative to the item, e.g. `["countryOfGuests"]`
+  - The result of the item already says which item, with `activityIndex` or `listingIndex`
+
+`loc` is empty only when the request as a whole is wrong or fails, without an individual field to point at:
+
+- The body is not valid JSON, or too large (`413`)
+- A bulk item is not a JSON object
+- The client credentials on `POST /token` are missing, incomplete, or not allowed
+- The client itself is refused, e.g. its platform is deactivated
+- Authentication, authorization, not found, and server errors, and an HTTP `409` after a concurrent request
+
+Three errors concern one field, and have no `loc` yet. The message names the cause:
+
+- Malware found in the uploaded file, on `POST /areas`
+- An `areaId` that was deleted before, on `POST /areas`
+- No `kid` in the header of the client-signed JWT, on `POST /token` (Auth v2)
+
+An empty `loc` is `null` in the result of a bulk item, and left out of every other error body.
+
+Design, so no check loses its field:
+
+- A check on one field: a Pydantic field validator, which sets `loc` itself
+- A check that compares two fields: also a field validator, on the field to change
+  - Example: the guest count, on `countryOfGuests`
+  - A model validator (on the whole item) gives no `loc`, so the item schemas have none
+- A check in a router or service, after parsing: the exception carries the field
+  - `FieldValidationError` for a field check (`422`, `validation_error`), e.g. the uploaded file
+  - `ApplicationValidationError` with `loc` for a business rule, e.g. an `areaId` of another owner
+- Tests:
+  - The item schemas have no model validator (`tests/api/test_bulk_error_loc.py`)
+  - Every item error in the bulk services passes a `loc`, or `loc=None` on purpose (`tests/test_bulk_item_error_loc.py`)
+
+**Request ID**
+
+Every response to an API call, errors included, carries an `X-Request-ID` header:
+
+- The ID of its record in the [audit log](./SECURITY.md#audit-log)
+- Quote it when you report a problem, so support finds the request at once
+- Harmonized in the v2 contract, as agreed in the technical working group (TWG), see [#105](https://github.com/SEMICeu/sdep/issues/105) and [Response headers](#response-headers)
+
+---
+
+### Response headers
+
+SDEP sends these headers, and the OpenAPI documents declare them, so generated clients expose them ([OpenAPI 3.1, Response Object](https://spec.openapis.org/oas/v3.1.0#response-object), `headers`):
+
+| Header         | Sent on                       | Declared in          | Meaning                              |
+| -------------- | ----------------------------- | -------------------- | ------------------------------------ |
+| `API-Version`  | Every response                | v2 **[1]**           | Release version **[2]**              |
+| `X-Request-ID` | Every response to an API call | v2 **[1]**           | ID in the audit log                  |
+| `Retry-After`  | `503`                         | v2 **[1]**           | Seconds to wait before a retry       |
+| `Deprecation`  | A deprecated version          | A deprecated version | Date it became deprecated (RFC 9745) |
+| `Sunset`       | A deprecated version          | A deprecated version | Date it is removed (RFC 8594)        |
+| `Link`         | A deprecated version          | A deprecated version | The successor version (RFC 8288)     |
+
+[1] Harmonized in the v2 contract, as agreed in the technical working group (TWG), see [#105](https://github.com/SEMICeu/sdep/issues/105), [#106](https://github.com/SEMICeu/sdep/issues/106) and [#107](https://github.com/SEMICeu/sdep/issues/107):
+
+- The reference implementation (this repo) sends them in every version
+  - Additive: a client that ignores a header works as before, see [Classes of change](#classes-of-change)
+- Only the v2 contracts declare them, the v1 contracts stay as they are
+- The switch per version is `declare_headers` in `domain_registry.py`
+
+[2] `API-Version`:
+
+- Required by NLgov `/core/version-header`: "The API-Version header MUST be returned in a response header in every response."
+- SDEP sends the release version of the application, `major.minor.patch`
+- The same value for every API version that it serves
+- Rule: the major of the release follows the major of the stable API version
+  - When v2 becomes the stable version, the release becomes `2.0.0`
+  - Every response then carries `API-Version: 2.x.y`, also on `/v1`
+- The contract major stays in the path, see [Contract](#contract)
+
+**`ETag` (on hold)**
+
+An `ETag` on the area download (`GET /areas/{areaId}`) was considered, so a client gets `304 Not Modified` without the zip when the area did not change ([RFC 9110, section 8.8.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.8.3)). It is on hold for now:
+
+- Limited use: an area changes rarely
+- It may be confusing with respect to versioning: a new `ETag` looks like a new version of the area, while the version is `createdAt`
+- It shows in the EU-harmonized STR endpoints, so it needs further discussion in the technical working group (TWG) first
 
 ## OpenAPI vs Swagger UI
 
@@ -728,7 +914,7 @@ Etc.
 
 A landing page at `GET /api/docs` links to all domain docs, grouped in two levels:
 
-- By group, with its major version: v1 (authentication), v1 (activities), v2 (listings)
+- By group, with its major version: v1 (authentication), v1 (activities), v2 (activities and listings)
 - Within a group, by scope: EU-harmonized (Auth, STR) and country-specific (AMA, CA, LMA, LSA, STA); a scope without domains is left out
 
 Within a scope the domains are sorted alphabetically, and every row shows the acronym
@@ -839,60 +1025,120 @@ The wrapper references another named component for the item type:
 - **Consume `openapi.json` for machine workflows** (code generation, conformance tests, contract diffs). **Use Swagger UI for exploratory human reading** and manual request submission.
 - **When a spec question arises, check `openapi.json` first.** If a type appears to be "just an object" in Swagger UI, it almost always has a named component behind it - follow the `$ref`.
 
-## NLgov REST API Design Rules
+## OpenAPI compliance
+
+Each domain version has its own OpenAPI document, in [OpenAPI 3.1.0](https://spec.openapis.org/oas/v3.1.0), see [OpenAPI document](#openapi-document).
+
+The documents are generated from the code, so they describe what the code does.
+
+OpenAPI review:
+
+- Every document is valid OpenAPI 3.1.0 (`openapi-spec-validator`)
+- Every operation has a unique `operationId`, and every path parameter is declared
+
+Some documents differ from common practice on purpose (comply or explain):
+
+| Point                          | Choice                                | Reason                                   |
+| ------------------------------ | ------------------------------------- | ---------------------------------------- |
+| No `429` declared              | Rate limits live in front of SDEP     | Deployment-specific **[1]**              |
+| `V2` suffix on `operationId`   | Only on redefined or new operations   | Unique ids across versions **[2]**       |
+| `limit` without schema default | Default 1000 only in the description  | Swagger UI pre-fills the example **[3]** |
+| Relative `servers`             | `/api/<domain>/v<N>`                  | Same document on every host **[4]**      |
+| Error body not RFC 9457        | `ErrorResponse`, 422 for invalid body | EU compatibility **[5]**                 |
+| FastAPI body on 405, 404       | `detail` is a plain string            | Produced before application code **[6]** |
+
+[1] The SDEP application sends no `429`. A deployment can send one, from its gateway, see [Rate limiting (throttling)](./SECURITY.md#rate-limiting-throttling). OpenAPI asks to declare the responses that an operation returns ([Responses Object](https://spec.openapis.org/oas/v3.1.0#responses-object)), a `429` from the deployment is not one of them.
+
+[2] An `operationId` must be unique among all operations ([Operation Object](https://spec.openapis.org/oas/v3.1.0#operation-object)). Versions co-exist, so a redefined or new operation gets the `VN` suffix, an unchanged one keeps its id, see [Operation ids](#operation-ids). So `getOwnAreasV2` stands next to `postArea` in CA v2.
+
+[3] `limit` defaults to 1000, the maximum. A schema `default` would make Swagger UI fill in 1000 for "Try it out", so the schema has an example (10) instead, see `prefer_parameter_examples_over_defaults` in `backend/app/api/common/openapi.py`. The description states the default.
+
+[4] A server URL may be relative to the location of the document ([Server Object](https://spec.openapis.org/oas/v3.1.0#server-object)). This keeps one document valid on every environment, and follows `/core/uri-version`, see [NLgov REST API Design Rules compliance](#nlgov-rest-api-design-rules-compliance).
+
+[5] Error body:
+
+- Yet, every version uses `ErrorResponse`, and `422` for an invalid body, see [Error response body](#error-response-body)
+- The v2 versions will move to RFC 9457 (Problem Details for HTTP APIs), agreed but not implemented yet, see **[6]** in [NLgov REST API Design Rules compliance](#nlgov-rest-api-design-rules-compliance)
+
+[6] Routing errors:
+
+- FastAPI answers a 405 and a path that matches no route itself, before any application code runs
+- Every version keeps that body, see [Error response body](#error-response-body)
+
+**Required roles (v2)**
+
+The v2 documents name the roles that each operation requires, e.g. `BearerAuth: [sdep_ca, sdep_write]` on `POST /areas`:
+
+- OpenAPI 3.1 ([Security Requirement Object](https://spec.openapis.org/oas/v3.1.0#security-requirement-object)) says:
+  - "If the security scheme is of type "oauth2" or "openIdConnect", then the value is a list of scope names"
+  - "For other security scheme types, the array MAY contain a list of role names which are required for the execution"
+- The SDEP roles are Keycloak realm roles, not OAuth 2.0 scopes
+- So they go on an `http` bearer scheme (`BearerAuth`), not on the `oauth2` scheme
+- The `oauth2` scheme stays as the alternative, so "Authorize" in Swagger UI keeps working
+- The roles come from the same role check that the endpoint runs (`RequireRoles`), so the document cannot drift from the code
+- v1 keeps its security schemes: a new requirement changes what a generated client sends
+
+Classification: non-breaking, but every generated client must be regenerated, see [Classes of change](#classes-of-change):
+
+- The behaviour stays the same: the same token, with the same roles, gets the same answer
+- The contract adds a security scheme (`BearerAuth`), and a second security requirement on every operation
+- A client generator builds its authentication code from these requirements, e.g. one setting per scheme
+- So a client that is regenerated from the v2 document may need a change in how it passes its token
+
+## NLgov REST API Design Rules compliance
 
 Compliance check against the [NLgov REST API Design Rules](https://gitdocumentatie.logius.nl/publicatie/api/adr/2.2.0/) 2.2.0 (definitive, 2 June 2026), conform the Dutch government [Forum Standaardisatie](https://www.forumstandaardisatie.nl/open-standaarden/rest-api-design-rules).
 
-Checked on 24 September 2026:
+Checked on 24 September 2026, the error handling rules updated on 27 November 2026:
 
 | Compliance    | Meaning                                             | #      |
 | ------------- | --------------------------------------------------- | ------ |
 | **OK**        | The rule holds                                      | **27** |
-| **Roadmap**   | The rule does not hold yet, a fix can be considered | **2**  |
-| **Deviation** | The rule does not hold on purpose > **explain**     | **5**  |
+| **Roadmap**   | The rule does not hold yet, a fix can be considered | **0**  |
+| **Deviation** | The rule does not hold on purpose > **explain**     | **7**  |
 | **N/A**       | The rule does not apply                             | **2**  |
 | Total         |                                                     | 36     |
 
 Verdict per rule, with some \[footnotes\]:
 
-| Rule                                     | Verdict   | Evidence                                                                                                                                         |
-| ---------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `/core/naming-resources`                 | OK        | Nouns: `areas`, `activities`, `listings`, `listing-screenings`, `listing-acknowledgements`, `token` **[1]**                                      |
-| `/core/naming-collections`               | OK        | Every collection is plural                                                                                                                       |
-| `/core/interface-language`               | Deviation | English **[2]**                                                                                                                                  |
-| `/core/no-trailing-slash`                | OK        | A trailing slash returns 404; the frozen v1 contracts (Auth, CA, STR) keep their 307 redirect **[3]**; backend test                              |
-| `/core/path-segments-kebab-case`         | OK        | `listing-screenings`, `listing-acknowledgements`                                                                                                 |
-| `/core/query-keys-camel-case`            | OK        | `createdAtFrom`, `platformId`, `areaId`                                                                                                          |
-| `/core/hide-implementation`              | OK        | No `Server` header, functional IDs instead of database keys, generic error bodies                                                                |
-| `/core/date-time/format`                 | OK        | ISO 8601 throughout                                                                                                                              |
-| `/core/date-time/timezone`               | Deviation | Responses are UTC; requests: STR accepts UTC only (`Z` or `+00:00`) **[4]**                                                                      |
-| `/core/date-time/date-omit-time-portion` | OK        | Date-only fields are dates                                                                                                                       |
-| `/core/http-methods`                     | OK        | `GET`, `POST`, `DELETE` only                                                                                                                     |
-| `/core/http-safety`                      | OK        | `GET` safe; `DELETE /areas/{areaId}` idempotent (a repeat returns 404); a repeated `POST` stores nothing new **[9]**                             |
-| `/core/http-response-code`               | OK        | [HTTP status codes](#http-status-codes)                                                                                                          |
-| `/core/stateless`                        | OK        | Bearer token per request, no server-side session                                                                                                 |
-| `/core/nested-child`                     | OK        | `/areas/{areaId}`; listings and activities are top-level, scoped by the token, no parent in the URI                                              |
-| `/core/resource-operations`              | OK        | Operations are sub-resources: `/bulk`, `/count`                                                                                                  |
-| `/core/error-handling/problem-details`   | Roadmap   | Error bodies are `{"detail": [...]}` with `application/json`, see [Error response body](#error-response-body) **[5]**                            |
-| `/core/error-handling/invalid-input`     | Roadmap   | Invalid query parameters return 400, invalid request bodies 422, see [Client errors](#client-errors) **[5]**                                     |
-| `/core/error-handling/all-errors`        | OK        | Validation returns every error at once; bulk endpoints report per item                                                                           |
-| `/core/doc-openapi`                      | OK        | OpenAPI 3.1, one document per version                                                                                                            |
-| `/core/doc-openapi-contact`              | OK        | `info.contact` (`name`, `url`, `email`) in every document, from settings `API_CONTACT_*`; also the landing-page footer                           |
-| `/core/doc-language`                     | Deviation | English **[2]**                                                                                                                                  |
-| `/core/publish-openapi`                  | Deviation | Published at `/api/{domain}/v{N}/openapi.json` without login; other websites cannot read it, deny by default **[6]**                             |
-| `/core/deprecation-schedule`             | OK        | [Implementation (deprecation)](#implementation-deprecation): badge, `deprecated: true`, `Deprecation`/`Sunset`/`Link` headers; not yet exercised |
-| `/core/transition-period`                | OK        | Proposal: at least six months between the `Sunset` announcement and removal; measured use may extend it, never shorten it                        |
-| `/core/uri-version`                      | OK        | `servers[].url` is `/api/{domain}/v{N}` (major only, `v` prefix); backend test on the served document                                            |
-| `/core/changelog`                        | OK        | [CHANGELOG.md](../CHANGELOG.md) per release, [API version diff](API_DIFF_TECH.md) per version pair                                               |
-| `/core/semver`                           | OK        | Contract major in the path; `info.version` and `API-Version` carry the release as `major.minor.patch` **[7]**                                    |
-| `/core/version-header`                   | OK        | `API-Version: <major.minor.patch>` on every response, errors and unversioned paths included; backend test                                        |
-| `/core/transport/tls`                    | OK        | TLS terminates at the ingress (deployment); the application adds HSTS                                                                            |
-| `/core/transport/no-sensitive-uris`      | OK        | Credentials travel in headers and bodies; URIs carry functional IDs only                                                                         |
-| `/core/transport/security-headers`       | OK        | All mandatory headers, see [Security headers](./SECURITY.md#security-headers); `Access-Control-Allow-Origin` deliberately absent **[6]**         |
-| `/core/transport/cors`                   | OK        | No cross-origin access is granted **[6]**                                                                                                        |
-| `/core/modules/geospatial`               | Deviation | Zipped shapefile, see [Areas](./AREA_FUNC.md) **[8]**                                                                                            |
-| `/core/modules/signing`                  | N/A       | No application-level payload signing; integrity comes from TLS                                                                                   |
-| `/core/modules/encryption`               | N/A       | No application-level payload encryption; confidentiality comes from TLS                                                                          |
+| Rule                                     | Verdict   | Evidence                                                                                                                                           |
+| ---------------------------------------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/core/naming-resources`                 | OK        | Nouns: `areas`, `activities`, `listings`, `listing-screenings`, `listing-acknowledgements`, `token` **[1]**                                        |
+| `/core/naming-collections`               | OK        | Every collection is plural                                                                                                                         |
+| `/core/interface-language`               | Deviation | English **[2]**                                                                                                                                    |
+| `/core/no-trailing-slash`                | OK        | A trailing slash returns 404; the frozen v1 contracts (Auth, CA, STR) keep their 307 redirect **[3]**; backend test                                |
+| `/core/path-segments-kebab-case`         | OK        | `listing-screenings`, `listing-acknowledgements`                                                                                                   |
+| `/core/query-keys-camel-case`            | OK        | `createdAtFrom`, `platformId`, `areaId`                                                                                                            |
+| `/core/hide-implementation`              | OK        | No `Server` header, functional IDs instead of database keys, generic error bodies                                                                  |
+| `/core/date-time/format`                 | OK        | ISO 8601 throughout                                                                                                                                |
+| `/core/date-time/timezone`               | Deviation | Responses are UTC; requests: STR accepts UTC only (`Z` or `+00:00`) **[4]**                                                                        |
+| `/core/date-time/date-omit-time-portion` | OK        | Date-only fields are dates                                                                                                                         |
+| `/core/http-methods`                     | OK        | `GET`, `POST`, `DELETE` only                                                                                                                       |
+| `/core/http-safety`                      | OK        | `GET` safe; `DELETE /areas/{areaId}` idempotent (a repeat returns 404); a repeated `POST` stores nothing new **[5]**                               |
+| `/core/http-response-code`               | OK        | [HTTP status codes](#http-status-codes)                                                                                                            |
+| `/core/stateless`                        | OK        | Bearer token per request, no server-side session                                                                                                   |
+| `/core/nested-child`                     | OK        | `/areas/{areaId}`; listings and activities are top-level, scoped by the token, no parent in the URI                                                |
+| `/core/resource-operations`              | OK        | Operations are sub-resources: `/bulk`, `/count`                                                                                                    |
+| `/core/error-handling/problem-details`   | Deviation | `ErrorResponse` (`application/json`), see [Error response body](#error-response-body) **[6]**                                                      |
+| `/core/error-handling/invalid-input`     | Deviation | `422` for an invalid body or a business rule, `400` for an invalid query, see [Client errors](#client-errors) **[6]**                              |
+| `/core/error-handling/all-errors`        | OK        | Validation returns every error at once; bulk endpoints report per item                                                                             |
+| `/core/doc-openapi`                      | OK        | OpenAPI 3.1, one document per version                                                                                                              |
+| `/core/doc-openapi-contact`              | OK        | `info.contact` (`name`, `url`, `email`) in every document, from settings `API_CONTACT_*`; also the landing-page footer                             |
+| `/core/doc-language`                     | Deviation | English **[2]**                                                                                                                                    |
+| `/core/publish-openapi`                  | Deviation | Published at `/api/{domain}/v{N}/openapi.json` without login; other websites cannot read it, deny by default **[7]**                               |
+| `/core/deprecation-schedule`             | OK        | [Implementation (deprecations)](#implementation-deprecations): badge, `deprecated: true`, `Deprecation`/`Sunset`/`Link` headers; not yet exercised |
+| `/core/transition-period`                | OK        | At least three months between the `Sunset` announcement and removal (TWG 2026-11-24); measured use may extend it                                   |
+| `/core/uri-version`                      | OK        | `servers[].url` is `/api/{domain}/v{N}` (major only, `v` prefix); backend test on the served document                                              |
+| `/core/changelog`                        | OK        | [CHANGELOG.md](../CHANGELOG.md) per release, [API version diff](API_DIFF_TECH.md) per version pair                                                 |
+| `/core/semver`                           | OK        | Contract major in the path; `info.version` and `API-Version` carry the release as `major.minor.patch` **[8]**                                      |
+| `/core/version-header`                   | OK        | `API-Version: <major.minor.patch>` on every response, errors and unversioned paths included; backend test                                          |
+| `/core/transport/tls`                    | OK        | TLS terminates at the ingress (deployment); the application adds HSTS                                                                              |
+| `/core/transport/no-sensitive-uris`      | OK        | Credentials travel in headers and bodies; URIs carry functional IDs only                                                                           |
+| `/core/transport/security-headers`       | OK        | All mandatory headers, see [Security headers](./SECURITY.md#security-headers); `Access-Control-Allow-Origin` deliberately absent **[7]**           |
+| `/core/transport/cors`                   | OK        | No cross-origin access is granted **[7]**                                                                                                          |
+| `/core/modules/geospatial`               | Deviation | Zipped shapefile, see [Areas](./AREA_FUNC.md) **[9]**                                                                                              |
+| `/core/modules/signing`                  | N/A       | No application-level payload signing; integrity comes from TLS                                                                                     |
+| `/core/modules/encryption`               | N/A       | No application-level payload encryption; confidentiality comes from TLS                                                                            |
 
 [1] `health` and `ping` are infrastructure endpoints, not resources.
 
@@ -902,20 +1148,24 @@ Verdict per rule, with some \[footnotes\]:
 - The reference implementation is used by other Member States; a Dutch interface or documentation set would split one contract into two vocabularies
 - The rule allows an official English glossary; the regulation is that glossary
 
-[3] OK, because every contract after v1 returns 404 and no redirect: CA and STR v2, and all other domains. The v1 contracts were released with the redirect; keeping it means no stable client breaks. Auth has no later version yet, so Auth v1 still redirects. The exemption is a per-version flag in the domain registry, checked by the backend test suite.
+[3] OK, because every contract after v1 returns 404 and no redirect: Auth, CA and STR v2, and all other domains. The v1 contracts were released with the redirect; keeping it means no stable client breaks. Auth v1 still redirects as well. The exemption is a per-version flag in the domain registry, checked by the backend test suite.
 
 [4] The rule asks to accept any offset; STR (v1 and v2) accepts UTC only, on purpose (see [Surface](#surface)):
 
 - Timestamps without an offset, or with mixed offsets in one batch, cannot be misread
 - The database stores UTC, and v1 once crashed on a start without an offset and an end with one
 
-[5] The rule asks for a different error format:
+[5] HTTP allows a `POST` that is not idempotent; SDEP makes a repeat safe anyway, e.g. after a lost response:
 
-- Error bodies in the RFC 9457 format (`application/problem+json`)
-- Status 400 instead of 422 for an invalid request body
-- Both change what every client reads, so the fix can only come in a new contract version, never in a released one
+- Areas, listings and activities: an identical record returns the stored version, see [Idempotency](./ARCHITECTURE_TECH.md#idempotency)
+- Screenings and acknowledgements: the version token (`createdAt`) is no longer current after the first write, so a repeat is NOK (`conflict_error`)
 
-[6] SDEP sends no CORS headers at all, so a browser blocks every call from another website:
+[6] MUST rules, as agreed in the EU technical working group (TWG):
+
+- `/core/error-handling/problem-details`: the v2 versions will move to RFC 9457, not implemented yet, see [#104](https://github.com/SEMICeu/sdep/issues/104). The v1 versions keep `ErrorResponse`
+- `/core/error-handling/invalid-input`: SDEP keeps the difference between `400` and `422`, see [#111](https://github.com/SEMICeu/sdep/issues/111)
+
+[7] SDEP sends no CORS headers at all, so a browser blocks every call from another website:
 
 - This is the strictest setting, on purpose: the API has machine clients only, and Swagger UI runs on the same website
 - `/core/publish-openapi` asks one exception: `openapi.json` should send `Access-Control-Allow-Origin: *`, so browser tools on other websites can read the API description
@@ -923,23 +1173,23 @@ Verdict per rule, with some \[footnotes\]:
 - Until then, such a tool can load a downloaded copy of `openapi.json` (e.g. with `curl`)
 - The policy is described in [Security](./SECURITY.md#security-headers)
 
-[7] The release version is the image tag (`0.0.0-dev` locally). The environment (DTAP) is a separate landing-page badge, so the version string stays parseable.
+[8] Release version:
 
-[8] MUST rule, shapefile on purpose:
+- The release version is the image tag (`0.0.0-dev` locally)
+- The environment (DTAP) is a separate landing-page badge, so the version string stays parseable
+- The release major follows the major of the stable API version, see [Response headers](#response-headers)
+- `/core/semver` ("Semantic Versioning MUST be used for API versioning") then holds per release: a new stable contract major is a new release major
+
+[9] MUST rule, shapefile on purpose:
 
 - The zipped shapefile is the format the EU-harmonized STR API prescribes for competent authorities, not the NLgov geospatial module (GeoJSON, OGC API Features)
 - Converting on the edge would add a second geometry format to one contract and move the source of truth away from what the authorities publish
 
-[9] HTTP allows a `POST` that is not idempotent; SDEP makes a repeat safe anyway, e.g. after a lost response:
+## API gateway middleware?
 
-- Areas, listings and activities: an identical record returns the stored version, see [Idempotency](./ARCHITECTURE_TECH.md#idempotency)
-- Screenings and acknowledgements: the version token (`createdAt`) is no longer current after the first write, so a repeat is NOK (`conflict_error`)
+For production use in your own country, the utilization of a separate API gateway middleware could additionally be considered (on top of the SDEP API).
 
-## API gateway?
-
-For production use in your own country, the utilization of a separate API gateway can be considered (on top of the SDEP API).
-
-Within **SDEP-NL**, a dedicated API gateway is currently **not** used. This is a deliberate choice based on how the platform is designed and operated. Only when specific edge-control requirements arise that cannot be handled by the existing ingress/reverse proxy setup, an additional gateway could be introduced.
+Within **SDEP-NL**, a dedicated API gateway middleware is currently **not** used. This is a deliberate choice based on how the platform is designed and operated. Only when specific edge-control requirements arise that cannot be handled by the existing ingress/reverse proxy setup, an additional gateway could be introduced.
 
 ---
 
@@ -982,7 +1232,7 @@ Introducing a gateway could become relevant when concrete needs arise, such as:
 
 ### Conclusion
 
-SDEP-NL prioritizes a **simple, robust edge architecture**. A dedicated API gateway should only be introduced when clear non-functional requirements outweigh the added complexity.
+SDEP-NL prioritizes a **simple, robust edge architecture**. A dedicated API gateway middleware should only be introduced when clear non-functional requirements outweigh the added complexity.
 
 ## Code structure
 
@@ -1001,6 +1251,7 @@ Every domain version is its own FastAPI application, mounted on the root app
 ```text
 app = FastAPI(lifespan=lifespan, redirect_slashes=False)   # root app, no routes of its own
   /api/auth/v1  -> app_auth_v1                             # app/api/domains/auth/v1.py
+  /api/auth/v2  -> app_auth_v2
   /api/ca/v1    -> app_ca_v1                               # app/api/domains/ca/v1.py
   /api/ca/v2    -> app_ca_v2
   /api/str/v1   -> app_str_v1
@@ -1021,17 +1272,21 @@ Why a sub-app and not one app with version prefixes:
 `app/api/domain_registry.py` is the **single source of truth** for what a domain version
 is. One frozen `ApiDomain` dataclass per version, and `API_DOMAINS` holds them all.
 
-| Field                                   | What it drives                                                                            |
-| --------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `label`, `name`                         | Docs landing page row, and the acronym spelled out                                        |
-| `root_path`                             | Mount path in `main.py`, and the OpenAPI `servers` entry                                  |
-| `title`, `description`                  | OpenAPI `info.title` and `info.description`                                               |
-| `status`                                | Lifecycle badge, and whether PRD serves it, see [Design](#design)                         |
-| `scope`                                 | EU-harmonized or country-specific, the grouping on the landing page                       |
-| `group`                                 | Authentication, activities or listings, the section on the landing page                   |
-| `supersedes_path`, `superseded_by_path` | The "replaces / replaced by" sentences in the OpenAPI description                         |
-| `changes`, `diff_url`                   | What this version adds, and the link to the generated diff                                |
-| `redirect_slashes`                      | Trailing-slash behaviour, see [NLgov REST API Design Rules](#nlgov-rest-api-design-rules) |
+| Field                                      | What it drives                                                                                                  |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| `label`, `name`                            | Docs landing page row, and the acronym spelled out                                                              |
+| `root_path`                                | Mount path in `main.py`, and the OpenAPI `servers` entry                                                        |
+| `title`, `description`                     | OpenAPI `info.title` and `info.description`                                                                     |
+| `status`                                   | Lifecycle badge, and whether production serves it, see [Design](#design)                                        |
+| `scope`                                    | EU-harmonized or country-specific, the grouping on the landing page                                             |
+| `group`                                    | Authentication, activities or listings, the section on the landing page                                         |
+| `supersedes_path`, `superseded_by_path`    | The "replaces / replaced by" sentences in the OpenAPI description                                               |
+| `breaking_changes`, `non_breaking_changes` | What this version changes, as two lists in the OpenAPI description, see [Classes of change](#classes-of-change) |
+| `diff_url`                                 | The link to the generated diff, on the landing page                                                             |
+| `malware_detected_type`                    | v2 only: malware found gets its own error type, see [Client errors](#client-errors)                             |
+| `declare_roles`                            | v2 only: the required roles in the OpenAPI document, see [OpenAPI compliance](#openapi-compliance)              |
+| `declare_headers`                          | v2 only: the response headers in the OpenAPI document, see [Response headers](#response-headers)                |
+| `redirect_slashes`                         | Trailing-slash behaviour, see [NLgov REST API Design Rules compliance](#nlgov-rest-api-design-rules-compliance) |
 
 Anything that needs the list of domains reads `API_DOMAINS`, never a hard-coded list:
 the landing page, the audit middleware skip list, the security headers, and the frozen
@@ -1055,7 +1310,7 @@ app_str_v2, verify_bearer_token = create_domain_app(
 
 The factory adds what all versions share:
 
-- Metadata from the registry, plus `version` and `contact` from the settings (see [NLgov REST API Design Rules](#nlgov-rest-api-design-rules))
+- Metadata from the registry, plus `version` and `contact` from the settings (see [NLgov REST API Design Rules compliance](#nlgov-rest-api-design-rules-compliance))
 - The custom OpenAPI generator (`create_custom_openapi`)
 - The shared exception handlers, so every error body is an `Error.Response`
 - The common 500 and 503 responses
@@ -1124,15 +1379,24 @@ never an accident, it has to be written out.
 FastAPI generates the document; `app/api/common/openapi.py` post-processes it. The hooks
 run in order, on every sub-app:
 
-1. `replace_auto_generated_body_schemas` - rename FastAPI's `Body_*` schemas to the dotted names (`Auth.TokenRequest`, `Area.Request`)
-2. `remove_fastapi_validation_schemas` - drop `HTTPValidationError` and `ValidationError`, which this API never returns
-3. `remove_inapplicable_422_responses` - drop the 422 FastAPI adds to endpoints that never emit it
-4. `extract_bulk_item_schemas` - give every bulk item its own component instead of an inline schema, driven by the `BULK_ITEM_SCHEMAS` table
-5. `sort_schemas_by_namespace` - sort by dotted title, so the schema list reads per resource
-6. `restore_null_examples` - turn the `NULL_EXAMPLE` marker into a JSON `null`, because FastAPI drops every `None` from the document, also inside examples
-7. `use_bearer_scheme_when_client_credentials_disabled` - show a plain Bearer scheme when the client-secret flow is off
+01. `replace_auto_generated_body_schemas` - rename FastAPI's `Body_*` schemas to the dotted names (`Auth.TokenRequest`, `Area.Request`)
+02. `require_v2_grant_type` - Auth v2 only: declare `grant_type` required, which the route checks itself (`400`, as OAuth 2.0 asks), see `post_auth_token_v2`
+03. `remove_fastapi_validation_schemas` - drop `HTTPValidationError` and `ValidationError`, which this API never returns
+04. `remove_inapplicable_422_responses` - drop the 422 FastAPI adds to endpoints that never emit it
+05. `extract_bulk_item_schemas` - give every bulk item its own component instead of an inline schema, driven by the `BULK_ITEM_SCHEMAS` table
+06. `sort_schemas_by_namespace` - sort by dotted title, so the schema list reads per resource
+07. `restore_null_examples` - turn the `NULL_EXAMPLE` marker into a JSON `null`, because FastAPI drops every `None` from the document, also inside examples
+08. `prefer_parameter_examples_over_defaults` - drop the schema default of a parameter that has an example, so Swagger UI pre-fills the example, see **[3]** in [OpenAPI compliance](#openapi-compliance)
+09. `use_bearer_scheme_when_client_credentials_disabled` - show a plain Bearer scheme when the client-secret flow is off
+10. `fill_missing_success_examples` - give a 2xx response without an example one, built from its field examples (e.g. the list envelopes and counts)
+11. `declare_error_bodies` - give every 4xx and 5xx without a body the `ErrorResponse` body, which the exception handlers send
+12. `declare_invalid_parameter_responses` - declare 400 on every GET with a parameter that can fail validation
+13. `declare_response_headers` - v2 only: declare `API-Version`, `X-Request-ID` and `Retry-After`; on a deprecated version also the deprecation headers, see [Response headers](#response-headers)
+14. `declare_required_roles` - v2 only: the required roles per operation, see **Required roles (v2)** in [OpenAPI compliance](#openapi-compliance)
 
-Step 4 needs explaining. A bulk request lists its items as `SkipValidation[ItemRequest]`,
+The v2 parts follow `declare_headers` and `declare_roles` of the version in `domain_registry.py`.
+
+Step 5 needs explaining. A bulk request lists its items as `SkipValidation[ItemRequest]`,
 so one invalid item can fail without failing the batch. The side effect is that FastAPI
 inlines the item schema. The hook moves it back into `components.schemas`, so the contract
 keeps a reusable, concretely-typed item schema.
@@ -1140,7 +1404,7 @@ keeps a reusable, concretely-typed item schema.
 The generated documents are **frozen** in `backend/tests/api/fixtures/openapi_<domain>_v<N>.snapshot.json`,
 one per domain version, and compared on every test run. An unintended contract change
 fails the test. An intended one is refreshed with `make api-snapshot-update`, and the
-review of that diff is part of the change, see [Implementation (addition)](#implementation-addition).
+review of that diff is part of the change, see [Implementation (additions)](#implementation-additions).
 
 ---
 
@@ -1152,7 +1416,7 @@ The recipe, in order:
 2. Set `superseded_by_path` on the version it replaces, and `supersedes_path` on the new one
 3. Add `app/api/domains/<domain>/v<N>.py`, calling `create_domain_app` with the routers
 4. Reuse the previous version's routers for everything that does not change; add a new router file only for what does
-5. Add it to `DOMAIN_APPS` in `app/main.py`, which mounts it when it is served (alpha: up to PRE only), and to `ALPHA_PREFIXES` in `tests/test_smoketest.py` while it is alpha
+5. Add it to `DOMAIN_APPS` in `app/main.py`, which mounts it when it is served (alpha: not in production), and to `ALPHA_PREFIXES` in `tests/test_smoketest.py` while it is alpha
 6. Add the audit action rules for new endpoints, in `app/security/audit.py`; the audit skip list and the security headers follow `API_DOMAINS`
 7. Run `make api-snapshot-update` and `make api-diff-update`, then review both diffs
 8. Document it: [Surface](#surface), [Actual versions](#actual-versions), and `CHANGELOG.md`

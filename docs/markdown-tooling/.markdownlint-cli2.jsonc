@@ -20,7 +20,8 @@
     "./markdownlint-rules/max-heading-depth.cjs",
     "./markdownlint-rules/toc-complete.cjs",
     "./markdownlint-rules/heading-sentence-case.cjs",
-    "./markdownlint-rules/table-line-length.cjs"
+    "./markdownlint-rules/table-line-length.cjs",
+    "./markdownlint-rules/footnote-order.cjs"
   ],
   "config": {
     "default": false,
@@ -33,6 +34,8 @@
     "toc-complete": true,
     // Table lines stay readable in the raw source; not auto-fixable, see table-line-length.cjs
     "table-line-length": { "max": 256 },
+    // Footnotes numbered in reading order, per section; not auto-fixable, see footnote-order.cjs
+    "footnote-order": true,
     // Sentence case for headings; "keep" lists the proper nouns that stay capitalized
     // (matched as whole words or phrases). See heading-sentence-case.cjs.
     "heading-sentence-case": {

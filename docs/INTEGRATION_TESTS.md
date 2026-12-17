@@ -29,6 +29,7 @@ These tests verify API functionality, authentication, authorization, and securit
   - [`test-security`](#test-security)
   - [`test-migrations`](#test-migrations)
   - [`test-malware`](#test-malware)
+  - [`test-upload`](#test-upload)
 - [ID management tests](#id-management-tests)
 - [Helper scripts](#helper-scripts)
   - [`test_auth_client_bootstrap.py`](#test_auth_client_bootstrappy)
@@ -46,7 +47,7 @@ See [../Makefile](../Makefile).
 Default test clients are configured in Keycloak. The current integration test
 scripts authenticate with the `client_id`/`client_secret` token path, so the
 backend must run with `CLIENT_SECRET_AUTH_ENABLED=true` for these tests.
-Client-secret is one of the two supported auth methods and is disabled in PRD.
+Client-secret is one of the two supported auth methods, only for local and test environments.
 The Makefile retrieves secrets dynamically via `get_client_secret`:
 
 **Competent Authority (CA)**
@@ -128,11 +129,12 @@ Note that three deletes also match on the functional id (`area_id` / `listing_id
 
 [`tests/suites.txt`](../tests/suites.txt) is the single list of integration test runs, for the local runner and the deployment runner alike.
 
-- One line per run: suite, client, test, API version, and an `x` per environment (DEV = local stack, TST, ACC, PRE, PRD)
+- One line per run: suite, client, test, API version, and an `x` per environment (`DEV` = local stack)
 - A suite runs as one group, in file order; the runner logs in as the suite's client first (`-` = no login)
 - `scripts/suites.sh <env> [<suite>]` prints the runs of one environment; `make test-<suite>` runs one suite locally (`scripts/run-suite.sh`)
 - A new test means new lines in this file, and it runs everywhere its `x` says
-- The environment columns can be adjusted to your own needs. PRD only runs the `smoke` suite: production has no test clients and takes no test data.
+- The environment columns are an example, adjust them to your own needs
+- Production (column `PRD`) only runs the `smoke` suite: it typically has no test clients, and takes no test data
 - `make test-suites` (also a CI/CD check) fails when a test script is in no suite and not deliberately excluded, or when the file is malformed
 
 `test_auth_client_jwt` is not in a suite: it needs a client and key per environment, so the runners call it separately (see [`test-security`](#test-security)).
@@ -160,8 +162,9 @@ A versioned test runs once per API version that exists, so older versions stay t
 | `test_str_listings`                                            | v2       | Listings exist only in v2                                   |
 | `test_sta_activities`                                          | v1, v2   |                                                             |
 | `test_sta_listings`, `test_lsa_listings`, `test_lma_listings`  | v2       | Listings exist only in v2                                   |
-| `test_ama_activities`                                          | v1       | One version today                                           |
+| `test_ama_activities`                                          | v1, v2   |                                                             |
 | `test_reference_data`                                          | v1, v2   | Only the domain versions that serve reference data          |
+| `test_malware_upload`                                          | v1       | v1 and v2 share the same scan                               |
 | `test_auth_client_secret`, `test_auth_client_jwt`              | v1       | Not listed: the auth API has one version                    |
 | `test_smoketest`, `test_health_ping`, `test_auth_unauthorized` | -        | Not versioned: they cover the versions they need themselves |
 | `test_tenant_isolation`                                        | -        | Not versioned: it covers the versions it needs itself       |
@@ -179,7 +182,7 @@ Smoke test for audit-excluded endpoints (SKIP_PATHS).
 **What it tests:**
 
 - All audit-excluded, unauthenticated endpoints return HTTP 200
-- With `API_ALPHA_ENABLED=false` (PRD), the alpha endpoints return HTTP 404 instead, see the API versioning [design](./API_TECH.md#design)
+- With `API_ALPHA_ENABLED=false` (as in production), the alpha endpoints return HTTP 404 instead, see the API versioning [design](./API_TECH.md#design)
 - Safe for production: read-only, no authentication, no test data
 
 **Endpoints tested:**
@@ -187,11 +190,8 @@ Smoke test for audit-excluded endpoints (SKIP_PATHS).
 - `/` - Root endpoint
 - `/api/docs` - Landing page
 - `/api/health` - Health check
-- `/api/auth/v1/openapi.json` - Auth OpenAPI spec
-- `/api/auth/v1/docs` - Auth Swagger UI
-- `/api/ca/v{1,2,3}/openapi.json` and `/docs` - CA OpenAPI spec and Swagger UI per version
-- `/api/str/v{1,2,3}/openapi.json` and `/docs` - STR OpenAPI spec and Swagger UI per version
-- `/api/{lsa,lma,ama,sta}/v1/openapi.json` and `/docs` - the v1 spec and Swagger UI of the other domains
+- `/api/{auth,ca,str,ama,sta}/v{1,2}/openapi.json` and `/docs` - OpenAPI spec and Swagger UI per version
+- `/api/{lsa,lma}/v2/openapi.json` and `/docs` - the same, for the domains that start at v2
 
 **Required environment variables:**
 
@@ -199,7 +199,7 @@ Smoke test for audit-excluded endpoints (SKIP_PATHS).
 
 **Optional environment variables:**
 
-- `API_ALPHA_ENABLED` - `false` for PRD (default `true`)
+- `API_ALPHA_ENABLED` - `false` for production (default `true`)
 
 ---
 
@@ -277,7 +277,9 @@ Test CA (Competent Authority) endpoints.
 
 **Tests:** the same tests as `test_sta_listings.py`, against `GET /ca/v2/listings` and `GET /ca/v2/listings/count` (fixed scope: acknowledged listings in the authority's own areas; role isolation with an STR token)
 
-**Authentication:** Requires CA client credentials (token loaded from `./tmp/.bearer_token`)
+**Fixture:** one acknowledged listing in a new CA area (STR submits, LSA flags, STR acknowledges), so the sample tests always have data, also on an empty database
+
+**Authentication:** Requires CA client credentials (token loaded from `./tmp/.bearer_token`), plus `STR_CLIENT_ID`/`STR_CLIENT_SECRET` and `LSA_CLIENT_ID`/`LSA_CLIENT_SECRET` for the fixture
 
 ---
 
@@ -519,11 +521,11 @@ Test LMA (listing monitoring authority) endpoints.
 
 Test AMA (activity monitoring authority) endpoints.
 
-**Scripts:** `test_ama_activities.py` - the same tests as `test_sta_activities.py`, against `GET /ama/v1/activities` and `GET /ama/v1/activities/count`; `test_reference_data.py`
+**Scripts:** `test_ama_activities.py` - the same tests as `test_sta_activities.py`, against `GET /ama/{version}/activities` and `GET /ama/{version}/activities/count` (v1 and v2); `test_reference_data.py`
 
 **`test_reference_data.py`**
 
-Also run by `test-ca`, `test-sta`, `test-lsa` and `test-lma`. The domain comes from the audience role in the bearer token (e.g. `sdep_ama`), so the script needs no extra variable. A domain version that does not serve the reference data fails, so [`tests/suites.txt`](../tests/suites.txt) only lists the versions that serve it: CA v2, STA v1 and v2, LSA v2, LMA v2, AMA v1.
+Also run by `test-ca`, `test-sta`, `test-lsa` and `test-lma`. The domain comes from the audience role in the bearer token (e.g. `sdep_ama`), so the script needs no extra variable. A domain version that does not serve the reference data fails, so [`tests/suites.txt`](../tests/suites.txt) only lists the versions that serve it: CA v2, STA v1 and v2, LSA v2, LMA v2, AMA v1 and v2.
 
 **What it tests:**
 
@@ -537,7 +539,7 @@ Also run by `test-ca`, `test-sta`, `test-lsa` and `test-lma`. The domain comes f
 
 ### `test-tenant`
 
-Test tenant isolation: two competent authorities and two platforms attack each other's records. Runs on DEV, TST, ACC and PRE. See [Tenant isolation](./ARCHITECTURE_TECH.md#tenant-isolation) for the design.
+Test tenant isolation: two competent authorities and two platforms attack each other's records. Writes test data, so not for production, see [Test suites](#test-suites). See [Tenant isolation](./ARCHITECTURE_TECH.md#tenant-isolation) for the design.
 
 **Scripts:** `test_tenant_isolation.py`
 
@@ -569,7 +571,7 @@ Test security (headers, unauthorized, credentials).
 **What it tests:**
 
 - OWASP security headers (Content-Security-Policy, X-Frame-Options, X-Content-Type-Options, Referrer-Policy, Permissions-Policy, Cross-Origin-Opener-Policy, Cross-Origin-Resource-Policy, Cross-Origin-Embedder-Policy)
-- CSP policy directives (default-src, script-src, frame-ancestors, object-src, unsafe-eval absence)
+- CSP policy directives (default-src, script-src exactly `'self'`, frame-ancestors, object-src, unsafe-eval absence)
 - Cache control on sensitive endpoints (no-store, Pragma no-cache)
 - HSTS (`Strict-Transport-Security`) set by the application as defense in depth, next to any header set by the reverse proxy
 
@@ -606,6 +608,7 @@ Areas and activities:
 - `GET /api/sta/v1/activities`, `GET /api/sta/v1/activities/count`
 - `GET /api/sta/v2/activities`, `GET /api/sta/v2/activities/count`
 - `GET /api/ama/v1/activities`, `GET /api/ama/v1/activities/count`
+- `GET /api/ama/v2/activities`, `GET /api/ama/v2/activities/count`
 
 Listings (random checks):
 
@@ -651,12 +654,14 @@ Reference data (`areas`, `competent-authorities`, `platforms`, each with `/count
 - Signs a short-lived assertion with each client's generated local private key in `tmp/<client-id>.private.pem` and exchanges it for a bearer token via `/api/auth/v1/token`
 - Exercises the clients provisioned from the extended machine-client YAML with the matching public keys
 - Role enforcement: each acquired token is used against every role's read-only count endpoint, expecting `200` for its own role and `403` for the other five
+- The `kid` rule of Auth v2: `/api/auth/v2/token` gives a token with `kid`, `400` without `kid`, and `401` for a `kid` that matches none of the client's keys (skipped when Auth v2 is not served, i.e. alpha versions are off)
 
 **Tests (per client):**
 
 - **Test 1:** Acquire a bearer token with a client-signed JWT
 - **Test 2:** Call the client's own role endpoint → `200`
 - **Test 3-7:** Call the other five roles' endpoints → `403`
+- **Test 8-10:** Auth v2 with `kid` → `200`, without `kid` → `400`, with an unknown `kid` → `401`
 
 The role endpoint per client:
 
@@ -743,44 +748,60 @@ Exercises the backend's `app.security.malware_scan` module directly (loaded via 
 
 ---
 
+### `test-upload`
+
+Test the malware scan of an area upload, through the API. Writes test data, so not for production, see [Test suites](#test-suites).
+
+**Scripts:** `test_malware_upload.py`
+
+**What it tests:**
+
+- A clean zip is accepted (`201`)
+- A zip with a test virus (EICAR, harmless) is refused (`400`)
+
+Difference with [`test-malware`](#test-malware):
+
+- `test-upload` tests the ClamAV that the deployed SDEP uses
+- `test-malware` calls the scan module directly, with a local ClamAV
+
 ## ID management tests
 
 A record that is sent without an ID gets a generated ID, see [ID management](./ARCHITECTURE_TECH.md#id-management). An identical record is stored once, with or without an ID, see [Idempotency](./ARCHITECTURE_TECH.md#idempotency). The tables below list each case, the expected result, and the tests that prove it. Most cases are unit tests (`make test`), the main cases are also tested live.
 
 **Record without an ID (generated by SDEP)**
 
-| #   | Case (record without an ID)             | Result                                 | Area       | Listing   | Activity     |
-| --- | --------------------------------------- | -------------------------------------- | ---------- | --------- | ------------ |
-| 1   | Identical record again                  | Same ID, stored record, no new row     | A1, I1     | L1, I2    | C1, I3       |
-| 2   | Same record, fields in another order    | Same ID                                | F1         | F1        | F1           |
-| 3   | Same record, other notation **[1]**     | Same ID                                | A8         | L6, L7    | C1, C11, C12 |
-| 4   | One key field differs **[9]**           | Another ID, a new record               | A2, F2     | L2, F2    | C2, C14, F2  |
-| 5   | Same record, another owner **[2]**      | Another ID, a new record               | A2, F2     | L2, F2    | C2, F2       |
-| 6   | Same fields, another type **[3]**       | Another ID                             | F2         | F2        | F2           |
-| 7   | Same record after a delete **[4]**      | Another ID, then the same on resend    | A1, I1     | - **[5]** | C4, F4       |
-| 8   | Same record after a key change          | Another ID, a new record               | F3         | F3        | F3           |
-| 9   | Same record twice in one batch          | First NOK (`duplicate_error`), last OK | -          | - **[6]** | C3, C16      |
-| 10  | Resent listing that is already screened | Stored screened listing, no conflict   | -          | L1        | -            |
-| 20  | Same key, other details                 | Same ID, a new version                 | - **[10]** | L8        | C13, C16     |
-| 21  | Same key, other details, screened       | Next generation: a new ID, a new check | -          | L9        | -            |
-| 22  | A new field, or other non-key fields    | Same key, so same ID                   | -          | K1, K2    | K1, K2       |
-| 23  | Area ID unchanged by the key change     | Same ID as input version 1             | K3         | -         | -            |
+| #   | Case (record without an ID)             | Result                                 | Area      | Listing   | Activity     |
+| --- | --------------------------------------- | -------------------------------------- | --------- | --------- | ------------ |
+| 1   | Identical record again                  | Same ID, stored record, no new row     | A1, I1    | L1, I2    | C1, I3       |
+| 2   | Same record, fields in another order    | Same ID                                | F1        | F1        | F1           |
+| 3   | Same record, other notation **[1]**     | Same ID                                | A8        | L6, L7    | C1, C11, C12 |
+| 4   | One key field differs **[2]**           | Another ID, a new record               | A2, F2    | L2, F2    | C2, C14, F2  |
+| 5   | Same record, another owner **[3]**      | Another ID, a new record               | A2, F2    | L2, F2    | C2, F2       |
+| 6   | Same fields, another type **[4]**       | Another ID                             | F2        | F2        | F2           |
+| 7   | Same record after a delete **[5]**      | Another ID, then the same on resend    | A1, I1    | - **[6]** | C4, F4       |
+| 8   | Same record after a key change          | Another ID, a new record               | F3        | F3        | F3           |
+| 9   | Same record twice in one batch          | First NOK (`duplicate_error`), last OK | -         | - **[7]** | C3, C16      |
+| 10  | Resent listing that is already screened | Stored screened listing, no conflict   | -         | L1        | -            |
+| 20  | Same key, other details                 | Same ID, a new version                 | - **[8]** | L8        | C13, C16     |
+| 21  | Same key, other details, screened       | Next generation: a new ID, a new check | -         | L9        | -            |
+| 22  | A new field, or other non-key fields    | Same key, so same ID                   | -         | K1, K2    | K1, K2       |
+| 23  | Area ID unchanged by the key change     | Same ID as input version 1             | K3        | -         | -            |
 
 [1] `+00:00` instead of `Z`, the default `status` (`finished`) spelled out, an optional field sent as `null`, `""` or only spaces instead of omitted, or text with spaces around it (`" Name "` for `"Name"`).
 
-[2] Another CA for an area, another platform for a listing or activity.
+[2] The key of an area is all its fields, of an activity `registrationNumber`, `startDatetime`, `endDatetime` and `url`, of a listing `url`, see [ID management](./ARCHITECTURE_TECH.md#id-management).
 
-[3] For example a listing and an activity with identical fields and owner. In practice they never have the same fields, the type only makes it certain.
+[3] Another CA for an area, another platform for a listing or activity.
 
-[4] An area is deleted, an activity is deactivated. A listing has no delete.
+[4] For example a listing and an activity with identical fields and owner. In practice they never have the same fields, the type only makes it certain.
 
-[5] A listing cannot be deleted, so this case does not exist for listings.
+[5] An area is deleted, an activity is deactivated. A listing has no delete.
 
-[6] Listings follow the same "last wins" rule, but only the activity test covers it.
+[6] A listing cannot be deleted, so this case does not exist for listings.
 
-[9] The key of an area is all its fields, of an activity `registrationNumber`, `startDatetime`, `endDatetime` and `url`, of a listing `url`, see [ID management](./ARCHITECTURE_TECH.md#id-management).
+[7] Listings follow the same "last wins" rule, but only the activity test covers it.
 
-[10] Every field of an area is a key field.
+[8] Every field of an area is a key field.
 
 The key itself (`FUNCTIONAL_ID_SECRET`) is checked at start-up: outside `DEV`, the default or a key shorter than 32 characters stops the app (F5), a valid key starts (F6), and `DEV` starts with the default (F7).
 
@@ -791,18 +812,18 @@ Since 1.10.0 an identical record with its ID is a resend as well (cases 11 and 1
 | #   | Case (record with an ID)                 | Result                               | Area       | Listing    | Activity            |
 | --- | ---------------------------------------- | ------------------------------------ | ---------- | ---------- | ------------------- |
 | 11  | Same ID, identical record                | Same ID, stored record, no new row   | A7, I4     | L5, L6, I2 | C5, C11, F8, I3, R1 |
-| 12  | Same ID, other content                   | A new version **[7]**                | A3, A7, I4 | L3, I6     | C6, C10, C15, I8    |
+| 12  | Same ID, other content                   | A new version **[9]**                | A3, A7, I4 | L3, I6     | C6, C10, C15, I8    |
 | 13  | Same ID, identical, listing screened     | Stored screened listing, no conflict | -          | L5         | -                   |
 | 14  | Same ID, other content, listing screened | NOK (`conflict_error`)               | -          | L3, L5     | -                   |
-| 15  | Same ID after a delete, same owner       | Refused, the ID stays deleted        | A4         | - **[5]**  | C7                  |
+| 15  | Same ID after a delete, same owner       | Refused, the ID stays deleted        | A4         | - **[6]**  | C7                  |
 | 16  | ID of another owner                      | Refused (`duplicate_error`)          | A5, I5     | L4, I7     | C9, I9              |
-| 17  | Deleted ID, another owner                | Refused (`duplicate_error`) **[8]**  | A6         | - **[5]**  | C9                  |
+| 17  | Deleted ID, another owner                | Refused (`duplicate_error`) **[10]** | A6         | - **[6]**  | C9                  |
 | 18  | Same ID twice in one batch               | First NOK, last OK                   | -          | -          | C8                  |
 | 19  | Not a string (e.g. `123`)                | NOK, ID echoed as `null`             | -          | I10        | I11                 |
 
-[7] For a listing: a correction, and only while it is `pending` (else case 14).
+[9] For a listing: a correction, and only while it is `pending` (else case 14).
 
-[8] A deleted or ended ID stays with its owner, so no one else can take it over.
+[10] A deleted or ended ID stays with its owner, so no one else can take it over.
 
 **Tests:**
 

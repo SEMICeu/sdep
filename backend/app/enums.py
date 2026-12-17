@@ -52,7 +52,7 @@ class ListingStatus(StrEnum):
 
 
 class ListingFlag(StrEnum):
-    """Flag code raised by listing screening, see docs/LISTING_FUNC.md."""
+    """Flag code raised by listing screening, see docs/LISTING_TECH.md "Flag codes"."""
 
     ABS = "ABS"  # Absent registration number
     UNK = "UNK"  # Unknown registration number
@@ -66,4 +66,27 @@ class ListingFlag(StrEnum):
     def __get_pydantic_json_schema__(cls, core_schema, handler):
         json_schema = handler(core_schema)
         json_schema["title"] = "Listing.Flag"
+        # One line per code, so a client reads the meaning in the spec itself
+        lines = [f"- `{flag.value}`: {LISTING_FLAG_MEANINGS[flag]}" for flag in cls]
+        json_schema["description"] = (
+            "Flag code raised by listing screening:\n\n"
+            + "\n".join(lines)
+            + "\n\nThe decision table is in the listing technical documentation, "
+            'section "Flag codes".'
+        )
         return json_schema
+
+
+# Meaning per flag code, from the decision table in docs/LISTING_TECH.md "Flag codes"
+LISTING_FLAG_MEANINGS: dict[ListingFlag, str] = {
+    ListingFlag.ABS: "absent registration number, the listing is declared as "
+    "short-term rental but has no registration number",
+    ListingFlag.UNK: "unknown registration number, the number is not in the register",
+    ListingFlag.EXP: "expired registration number, the number is known but no longer valid",
+    ListingFlag.MIS: "mismatched address, the address does not match the registration",
+    ListingFlag.NPR: "not a private residence, the registered address is not a private residence",
+    ListingFlag.UNX: "unexpected registration number, the listing has a number but is not "
+    "declared as short-term rental",
+    ListingFlag.UDS: "undeclared short-term rental, the listing is not declared and has no "
+    "number, but its address is a private residence",
+}

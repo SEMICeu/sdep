@@ -1,4 +1,4 @@
-"""Alpha API versions are served up to PRE only (docs/API_TECH.md "Design").
+"""Alpha API versions are not served in production (docs/API_TECH.md "Design").
 
 Checked on what a client sees: the mounted routes and the docs landing page, per value of
 API_ALPHA_ENABLED, plus the startup guard that refuses the flag in PRD.
@@ -84,7 +84,7 @@ class TestAlphaDisabled:
         for domain in NON_ALPHA:
             assert f'href="{domain.docs_path}"' in body, domain.label
         # The listings group only holds alpha versions today, so its heading goes too.
-        assert "v2 (listings)" not in body
+        assert "v2 (activities and listings)" not in body
 
 
 class TestAlphaEnabled:

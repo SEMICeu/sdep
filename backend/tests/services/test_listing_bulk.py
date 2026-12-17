@@ -95,6 +95,8 @@ class TestListingBulkServices:
         ]
         assert response.results[3].errors is not None
         assert response.results[3].errors.detail[0].loc == ["areaId"]
+        assert response.results[4].errors is not None
+        assert response.results[4].errors.detail[0].loc == ["listingId"]
         ok = response.results[0].listing
         assert ok is not None and ok.status == ListingStatus.pending
         assert ok.created_at.tzinfo is not None

@@ -15,7 +15,9 @@ import pytest
 from app.api.common import openapi as openapi_module
 from app.api.domain_registry import (
     AMA_V1,
+    AMA_V2,
     AUTH_V1,
+    AUTH_V2,
     CA_V1,
     CA_V2,
     LMA_V2,
@@ -27,7 +29,9 @@ from app.api.domain_registry import (
     ApiDomain,
 )
 from app.api.domains.ama.v1 import app_ama_v1
+from app.api.domains.ama.v2 import app_ama_v2
 from app.api.domains.auth.v1 import app_auth_v1
+from app.api.domains.auth.v2 import app_auth_v2
 from app.api.domains.ca.v1 import app_ca_v1
 from app.api.domains.ca.v2 import app_ca_v2
 from app.api.domains.lma.v2 import app_lma_v2
@@ -46,6 +50,7 @@ PLACEHOLDER_TOKEN_URL = "<token-url>"
 
 DOMAIN_APPS: dict[str, FastAPI] = {
     "auth_v1": app_auth_v1,
+    "auth_v2": app_auth_v2,
     "ca_v1": app_ca_v1,
     "ca_v2": app_ca_v2,
     "str_v1": app_str_v1,
@@ -53,12 +58,14 @@ DOMAIN_APPS: dict[str, FastAPI] = {
     "lsa_v2": app_lsa_v2,
     "lma_v2": app_lma_v2,
     "ama_v1": app_ama_v1,
+    "ama_v2": app_ama_v2,
     "sta_v1": app_sta_v1,
     "sta_v2": app_sta_v2,
 }
 
 DOMAIN_STATUS_APPS: tuple[tuple[ApiDomain, FastAPI], ...] = (
     (AUTH_V1, app_auth_v1),
+    (AUTH_V2, app_auth_v2),
     (CA_V1, app_ca_v1),
     (CA_V2, app_ca_v2),
     (STR_V1, app_str_v1),
@@ -66,6 +73,7 @@ DOMAIN_STATUS_APPS: tuple[tuple[ApiDomain, FastAPI], ...] = (
     (LSA_V2, app_lsa_v2),
     (LMA_V2, app_lma_v2),
     (AMA_V1, app_ama_v1),
+    (AMA_V2, app_ama_v2),
     (STA_V1, app_sta_v1),
     (STA_V2, app_sta_v2),
 )

@@ -4,17 +4,20 @@ import re
 
 import pytest
 from app.api.domain_registry import (
-    AMA_V1,
+    AMA_V2,
     API_DOMAINS,
     API_GROUPS,
     API_SCOPES,
+    AUTH_V2,
     CA_V1,
     CA_V2,
+    LSA_V2,
     OAS_VERSION,
     STA_V1,
     STA_V2,
     STR_V2,
     ApiDomain,
+    _change_order,
 )
 from app.api.domains.ca.v1 import app_ca_v1
 from app.api.domains.ca.v2 import app_ca_v2
@@ -89,13 +92,51 @@ class TestCrossVersionLinks:
         assert STA_V1.superseded_by is STA_V2
         assert STA_V2.supersedes is STA_V1
 
-    def test_unlinked_domain_has_no_version_note(self) -> None:
-        assert AMA_V1.superseded_by is None
-        assert AMA_V1.version_note == ""
+    def test_first_version_above_v1_says_there_is_no_previous_version(self) -> None:
+        assert LSA_V2.superseded_by is None
+        assert LSA_V2.supersedes is None
+        assert LSA_V2.version_note == (
+            "Changes from LSA v1 (breaking):\n\n- None, LSA starts at v2\n\n"
+            "Changes from LSA v1 (non-breaking):\n\n- None, LSA starts at v2"
+        )
+
+    def test_every_version_lists_its_changes_in_the_same_order(self) -> None:
+        """Renames first, shared v2 items next, the version's own changes last."""
+        for domain in API_DOMAINS:
+            for items in (domain.breaking_changes, domain.non_breaking_changes):
+                ranks = [_change_order(item) for item in items]
+                rendered = [
+                    line[2:]
+                    for line in domain.version_note.splitlines()
+                    if line.startswith("- ") and line[2:] in items
+                ]
+                assert [_change_order(item) for item in rendered] == sorted(ranks), (
+                    domain.label
+                )
+
+    def test_empty_change_list_says_none(self) -> None:
+        version = ApiDomain(
+            label="CA v9",
+            name="CA",
+            root_path="/api/ca/v9",
+            title="CA",
+            description="CA.",
+            status="alpha",
+            scope="country-specific",
+            group="listings",
+            supersedes_path="/api/ca/v1",
+            breaking_changes=("Something",),
+        )
+
+        assert version.version_note.endswith(
+            "Changes from [CA v1](../v1/docs) (non-breaking):\n\n- None"
+        )
 
     def test_successor_status_is_read_from_the_successor(self) -> None:
         """Promoting v2 to stable must update v1's note without editing v1."""
-        assert CA_V1.version_note == f"Superseded by CA v2 ({CA_V2.status})."
+        assert CA_V1.version_note == (
+            f"Superseded by [CA v2](../v2/docs) ({CA_V2.status})."
+        )
 
     def test_missing_link_target_degrades_to_no_note(self) -> None:
         orphan = ApiDomain(
@@ -120,13 +161,21 @@ class TestServedDescriptions:
     def test_superseded_version_points_at_its_successor(self) -> None:
         description = app_ca_v1.openapi()["info"]["description"]
 
-        assert description.endswith("Status: stable. Superseded by CA v2 (alpha).")
+        assert description.endswith(
+            "Status: stable.\n\nSuperseded by [CA v2](../v2/docs) (alpha)."
+        )
 
     def test_new_version_summarizes_what_it_changes(self) -> None:
         description = app_ca_v2.openapi()["info"]["description"]
 
-        assert "Status: alpha. Changes from CA v1: adds `GET /listings`" in description
-        assert description.endswith("no other changes.")
+        assert (
+            "Status: alpha.\n\nChanges from [CA v1](../v1/docs) (breaking):\n\n- Malware found"
+            in description
+        )
+        assert (
+            "Changes from [CA v1](../v1/docs) (non-breaking):\n\n- Renames `operationId`"
+            in description
+        )
 
 
 class TestVersionDiffLink:
@@ -135,7 +184,13 @@ class TestVersionDiffLink:
     def test_only_the_superseding_version_links_the_diff(self) -> None:
         linked = [domain.label for domain in API_DOMAINS if domain.diff_url]
 
-        assert linked == [CA_V2.label, STR_V2.label, STA_V2.label]
+        assert linked == [
+            AUTH_V2.label,
+            CA_V2.label,
+            STR_V2.label,
+            AMA_V2.label,
+            STA_V2.label,
+        ]
 
     def test_superseded_version_does_not_link_the_diff(self) -> None:
         assert CA_V1.diff_url is None
@@ -190,13 +245,14 @@ class TestScopes:
         }
 
         assert by_scope == {
-            "eu-harmonized": {"Auth v1", "STR v1", "STR v2"},
+            "eu-harmonized": {"Auth v1", "Auth v2", "STR v1", "STR v2"},
             "country-specific": {
                 "CA v1",
                 "CA v2",
                 "LSA v2",
                 "LMA v2",
                 "AMA v1",
+                "AMA v2",
                 "STA v1",
                 "STA v2",
             },
@@ -216,7 +272,8 @@ class TestScopes:
         assert by_group == {
             "authentication": {"Auth v1"},
             "activities": {"CA v1", "STR v1", "AMA v1", "STA v1"},
-            "listings": {"CA v2", "STR v2", "LSA v2", "LMA v2", "STA v2"},
+            "authentication-v2": {"Auth v2"},
+            "listings": {"CA v2", "STR v2", "LSA v2", "LMA v2", "AMA v2", "STA v2"},
         }
 
     def test_landing_page_group_heading_names_the_major_version(self) -> None:

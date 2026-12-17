@@ -1,0 +1,335 @@
+{
+  "components": {
+    "headers": {
+      "API-Version": {
+        "description": "SDEP release version in `major.minor.patch` format, where `major` denotes the current stable API version",
+        "schema": {
+          "examples": [
+            "1.11.0"
+          ],
+          "type": "string"
+        }
+      },
+      "Retry-After": {
+        "description": "Seconds to wait before a retry, SDEP sends 30 (RFC 9110, section 10.2.3)",
+        "schema": {
+          "examples": [
+            30
+          ],
+          "type": "integer"
+        }
+      },
+      "X-Request-ID": {
+        "description": "SDEP request correlation ID, quote it when you report a problem",
+        "schema": {
+          "format": "uuid",
+          "type": "string"
+        }
+      }
+    },
+    "schemas": {
+      "Auth.TokenRequest": {
+        "properties": {
+          "client_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Client ID for M2M authentication",
+            "examples": [
+              "my-client-id"
+            ],
+            "title": "Client Id"
+          },
+          "client_secret": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Client secret for M2M authentication",
+            "examples": [
+              "my-client-secret"
+            ],
+            "title": "Client Secret",
+            "writeOnly": true
+          },
+          "client_signed_jwt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Client-signed JWT for M2M authentication",
+            "examples": [
+              "my-client-signed-jwt"
+            ],
+            "title": "Client Signed Jwt"
+          },
+          "grant_type": {
+            "description": "OAuth2 grant type, always `client_credentials`",
+            "enum": [
+              "client_credentials"
+            ],
+            "examples": [
+              "client_credentials"
+            ],
+            "title": "Grant Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "grant_type"
+        ],
+        "title": "Auth.TokenRequest",
+        "type": "object"
+      },
+      "ErrorDetail": {
+        "description": "Detail of a single error.",
+        "examples": [
+          {
+            "loc": [
+              "body",
+              "areaId"
+            ],
+            "msg": "Field required",
+            "type": "missing"
+          }
+        ],
+        "properties": {
+          "loc": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Location of the error (e.g. ['body', 'fieldName'])",
+            "title": "Loc"
+          },
+          "msg": {
+            "description": "Human-readable error message",
+            "title": "Msg",
+            "type": "string"
+          },
+          "type": {
+            "description": "Error type. One of these codes, or the Pydantic type of a field error (e.g. `missing`, `string_too_short`):\n\n- `authentication_error`: 401, the token is missing, invalid or expired\n- `authorization_error`: 403, the token lacks a required role\n- `not_found_error`: 404, the resource does not exist, or is not yours\n- `validation_error`: Invalid input, e.g. a query parameter or an upload\n- `business_logic_error`: A business rule is violated, e.g. an id of the wrong form\n- `regulation_error`: The area is not regulated for this kind of record\n- `duplicate_error`: 409, the id belongs to another owner, do not retry\n- `conflict_error`: 409, a concurrent request wrote the record first, retry\n- `service_unavailable`: 503, a dependency is down, retry later\n- `internal_error`: 500, an unexpected error\n- `server_error`: 5xx from an HTTP exception\n- `malware_detected`: 400, the upload may contain malware (v2)",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "msg",
+          "type"
+        ],
+        "title": "Error.Detail",
+        "type": "object"
+      },
+      "ErrorResponse": {
+        "description": "Standardized error response format.",
+        "examples": [
+          {
+            "detail": [
+              {
+                "msg": "Area with areaId '00000000-0000-0000-0000-000000000000' not found",
+                "type": "not_found_error"
+              }
+            ]
+          }
+        ],
+        "properties": {
+          "detail": {
+            "description": "List of error details",
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "Error.Response",
+        "type": "object"
+      },
+      "TokenResponse": {
+        "description": "OAuth 2.0 token response model",
+        "properties": {
+          "access_token": {
+            "description": "OAuth 2.0 bearer access token to be used in the Authorization header of subsequent API requests",
+            "title": "Access Token",
+            "type": "string"
+          },
+          "expires_in": {
+            "description": "Lifetime of the access token in seconds",
+            "title": "Expires In",
+            "type": "integer"
+          },
+          "token_type": {
+            "description": "Type of token issued (typically 'Bearer')",
+            "title": "Token Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "access_token",
+          "token_type",
+          "expires_in"
+        ],
+        "title": "Auth.TokenResponse",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "contact": {
+      "email": "nationaalcoordinatorsdep@minbzk.nl",
+      "name": "Nationaal Coordinator SDEP",
+      "url": "https://minvro.nl/"
+    },
+    "description": "Authentication endpoints for machine-to-machine OAuth 2.0 Client Credentials flow via Keycloak.\n\nStatus: alpha.\n\nChanges from [Auth v1](../v1/docs) (breaking):\n\n- `POST /token` requires `kid` (key ID) in the header of a client-signed JWT (to support key rotation), and returns 400 without it\n- `POST /token` requires `grant_type=client_credentials`, and returns 400 without it\n\nChanges from [Auth v1](../v1/docs) (non-breaking):\n\n- Renames `operationId` `post_auth_token` to `postAuthTokenV2` (all generated clients must be regenerated)\n- Declares the `API-Version`, `X-Request-ID` and `Retry-After` response headers, which v1 sends too",
+    "title": "SDEP - Auth API",
+    "version": "<frozen-version>"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/token": {
+      "post": {
+        "description": "Token endpoint for machine-to-machine authentication using OAuth 2.0 Client Credentials Grant. Supports HTTP Basic Authentication or form parameters (client_id/client_secret), and client-signed JWT (client_id/client_signed_jwt).\n\nSend one of these two sets of credentials, not both:\n\n- Client secret: `client_id` and `client_secret`, as form fields or as HTTP Basic Authentication (off in production)\n- Client-signed JWT: `client_id` and `client_signed_jwt` A client-signed JWT must carry a `kid` (key ID) in its header.",
+        "operationId": "postAuthTokenV2",
+        "requestBody": {
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/Auth.TokenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenResponse"
+                }
+              }
+            },
+            "description": "Successful Response",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request - `grant_type` missing or not `client_credentials`, missing client credentials, or a client-signed JWT without `kid` in its header",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized - authentication failed",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error - an unexpected issue occurred that prevented the request from being completed",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable - a dependency (database, authorization server, ...) is temporarily unavailable, retry after the `Retry-After` seconds",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/X-Request-ID"
+              }
+            }
+          }
+        },
+        "summary": "Get access token (JWT bearer)",
+        "tags": [
+          "auth"
+        ]
+      }
+    }
+  }
+}

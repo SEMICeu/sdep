@@ -4,7 +4,184 @@
 
 *See also the [API](./docs/API_TECH.md) documentation and the [API version diff](./docs/API_DIFF_TECH.md).*
 
-<h1>1.10.3</h1>
+## 1.11.0
+
+v1:
+
+---
+
+### API versioning and deprecation
+
+- Set the API deprecation period to at least three months.
+  - This is the time between the `Sunset` announcement and removal.
+  - Keeps the overlap between N-1, N and N+1 as short as possible.
+  - As agreed by the technical working group on 2026-11-24, the original proposal was six months.
+  - See [Implementation (deprecations)](./docs/API_TECH.md#implementation-deprecations) and [#103](https://github.com/SEMICeu/sdep/issues/103).
+- Extended the version information in the OpenAPI description.
+  - Listed the changes relative to the previous version, split into breaking and non-breaking.
+  - Made "Superseded by ..." and "Changes from ..." relative links to the API documentation of the corresponding version.
+
+---
+
+### Authentication and authorization
+
+- Made requests without a bearer header return `401` (Unauthorized) before reading the request body.
+  - Previously, SDEP parsed the body first, which could result in `422` for invalid JSON.
+  - Prevents anonymous clients from making SDEP read large request bodies.
+- Clarified the token request documentation in Auth v1 and v2.
+  - `grant_type` remains ignored in v1 (gets mandatory in v2).
+  - `client_secret` is only sent by the client, SDEP never returns it (`writeOnly` in OpenAPI).
+  - One of two supported sets of credentials must be provided (`client_id` with `client_secret`, or `client_id` with `client_signed_jwt`).
+
+---
+
+### Area upload validation and malware scanning
+
+- Made `POST /areas` validate the ZIP format before malware scanning.
+  - Avoids unnecessary calls to ClamAV for non-ZIP files.
+  - See [Upload validation](./docs/AREA_TECH.md#upload-validation).
+- Made `POST /areas` reject incomplete ZIP files with `422`.
+  - For example, when an upload is interrupted.
+  - Previously, SDEP stored such files, leaving platforms unable to open them.
+- Made `POST /areas` reject ZIP files that ClamAV cannot scan completely with `422` (ClamAV would report such files as clean)
+  - Rejects encrypted entries, ZIP64 archives, duplicate file entries and nested ZIP archives.
+  - Finds a nested ZIP archive by its content, also under another name or with extra bytes around it.
+  - Rejects other nested archives (7z, RAR, gzip, bzip2, xz, tar).
+  - Rejects ZIP files of more than 100 MiB after unpacking.
+  - Rejects compression methods other than Deflate, BZip2 or no compression.
+  - Impact: clients using ZIP libraries that produce ZIP64 archives must disable ZIP64.
+  - Until ClamAV can read ZIP64, a [fix](https://github.com/Cisco-Talos/clamav/pull/1845) is in progress.
+  - See [Zip check](./docs/SECURITY.md#zip-check).
+- Documented the [ClamAV limits](./docs/SECURITY.md#clamav-limits) that a deployment needs.
+  - Ensures that partially scanned files are flagged rather than reported as clean.
+- Pinned ClamAV to version 1.5.5.
+
+---
+
+### API response headers and error reporting
+
+- Added an `X-Request-ID` header to every audited API response ([#105](https://github.com/SEMICeu/sdep/issues/105)).
+  - Allows clients to include the request identifier when reporting a problem.
+  - The health check and the documentation pages are not audited, so they do not carry the header.
+- Added `Retry-After: 30` to every `503` response ([#106](https://github.com/SEMICeu/sdep/issues/106)).
+  - Indicates how long clients should wait before retrying, see [Server errors](./docs/API_TECH.md#server-errors).
+  - See [Response headers](./docs/API_TECH.md#response-headers).
+- Prevented an occasional `502` from the proxy in front of SDEP.
+  - The proxy could reuse an idle connection, just when the backend closed it.
+  - The backend now keeps idle connections open for 75 seconds (was 5), which is longer than a proxy usually does by default (60).
+- Populated previously `null` values of `loc` ([#100](https://github.com/SEMICeu/sdep/issues/100)).
+  - Helps clients identify the field that needs correction.
+  - Activity guest count validation: `["countryOfGuests"]`.
+  - Items superseded by a later item in the same batch: `["activityId"]` or `["listingId"]`.
+  - Validation of the uploaded file and `areaName` in `POST /areas`: `["body", "file"]` and `["body", "areaName"]`.
+  - Validation of an `areaId` in `POST /areas` that is not a lowercase UUID or belongs to another competent authority: `["body", "areaId"]`.
+
+---
+
+### OpenAPI documentation and compliance
+
+- Extended the OpenAPI documentation.
+  - Documented the error body for every error response, including `403`, `404`, `500` and `503`.
+  - Documented status codes already returned by the API but previously missing from the specification:
+    - `400` (invalid parameter) for all GET operations with parameters that may be invalid, such as dates or numbers.
+    - `400` (malware found) for `POST /areas`.
+    - `413` (file too large) for `POST /areas`.
+  - Documented every error type and its meaning in the `Error.Detail` schema.
+  - Added examples to error, list and count responses.
+- Added [OpenAPI compliance](./docs/API_TECH.md#openapi-compliance) (explains six deliberate deviations).
+- Renamed the NLgov compliance section to [NLgov REST API Design Rules compliance](./docs/API_TECH.md#nlgov-rest-api-design-rules-compliance).
+
+---
+
+### Security hardening
+
+- Made SDEP serve Swagger UI itself instead of relying on a CDN.
+  - Uses a fixed version.
+  - Eliminates external scripts from the documentation pages.
+  - Allows the same strict Content Security Policy (CSP) on every path, without `'unsafe-inline'`.
+  - Added `Cache-Control: no-cache` to the Swagger UI files, so browsers pick up updates.
+  - See [Swagger UI](./docs/SECURITY.md#swagger-ui).
+- Added missing security headers to `500` responses generated outside the API domains.
+- Refined the documentation of the [rate limiting layers](./docs/SECURITY.md#rate-limiting-throttling).
+- Resolved CVE-2026-144304 (`certifi` trusted an emSign root certificate with compromised intermediates), by raising its minimum version to 2026.10.18.
+
+---
+
+### Logging and observability
+
+- Made ClamAV `ERROR` replies generate a separate log entry.
+  - Distinguishes ClamAV configuration errors from connectivity failures.
+- Excluded successful health probes from the access log.
+  - Concerns `GET /` and `GET /api/health`.
+  - Reduces noise from routine monitoring.
+
+---
+
+### Testing and DevOps
+
+- Added the `upload` integration test suite.
+  - Uploads a clean file and a test virus through the API.
+  - See [`test-upload`](./docs/INTEGRATION_TESTS.md#test-upload).
+- Added Makefile targets for testing various administrative operations.
+- Made backend tests report the reason when a test is skipped.
+- Resolved the Docker build warning concerning the Keycloak image version.
+  - `.env` remains the sole source of the version.
+- Made the CA listing tests create their own acknowledged listing.
+  - Allows them to run against an empty database.
+
+---
+
+v2 (additionally):
+
+---
+
+### API versioning and authentication
+
+- Added Auth v2, which requires `kid` (key ID) in the header of a client-signed JWT ([#108](https://github.com/SEMICeu/sdep/issues/108)).
+  - Concerns the JWT submitted to `POST /token`.
+  - Returns `400` if `kid` is missing, ensuring that key rotation works for every client.
+  - Auth v1 remains unchanged, see [API version diff](./docs/API_DIFF_TECH.md#auth-v1-to-v2).
+  - API contract: new version.
+- Made Auth v2 `POST /token` require `grant_type=client_credentials` ([#109](https://github.com/SEMICeu/sdep/issues/109)).
+  - Returns `400` if the parameter is missing or has an incorrect value.
+  - Ensures that clients receive an error, whereas Auth v1 silently assumes `client_credentials` (OAuth 2.0, RFC 6749, section 4.4).
+  - API contract: breaking (auth).
+- Added AMA v2.
+  - Retains the AMA v1 endpoints.
+  - Documents the required roles per operation, the authorization itself is the same as in v1.
+
+---
+
+### Authorization and role requirements
+
+- Documented the required roles for each operation in the OpenAPI documents ([#110](https://github.com/SEMICeu/sdep/issues/110)).
+  - Uses the bearer security scheme.
+  - Allows client developers to find the required roles in the specification, rather than through a `403` response.
+  - API contract: non-breaking, but generated clients must be regenerated.
+
+---
+
+### API error reporting
+
+- Introduced a dedicated error type, `malware_detected`, for malware detected by `POST /areas`.
+  - Allows clients to distinguish malicious content from other invalid input, without interpreting the error message.
+  - API contract: breaking (CA, country-specific).
+
+---
+
+### API response headers
+
+- Declared the `API-Version`, `X-Request-ID` and `Retry-After` response headers in the OpenAPI documents ([#107](https://github.com/SEMICeu/sdep/issues/107)).
+  - Allows generated clients to expose them, see [Response headers](./docs/API_TECH.md#response-headers).
+  - API contract: non-breaking (specification-only change; v1 already returns these headers).
+
+---
+
+### OpenAPI documentation
+
+- Documented the meaning of each listing flag code (`ABS`, `UNK`, ...) in the `Listing.Flag` schema.
+
+## 1.10.3
 
 - Improved the Swagger documentation for id-pattern and versioning
 - Improved the Swagger examples
@@ -15,7 +192,7 @@
 - Updated the documentation for client-signed JWT (key rotation)
 - Added additional makefile targets to query the database
 
-<h1>1.10.2</h1>
+## 1.10.2
 
 - Added a deprecation notice for functional ID generation by SDEP, in favour of client-supplied functional UUIDs [#79](https://github.com/SEMICeu/sdep/issues/79)
 - Sharpened functional ID generation by SDEP [#91](https://github.com/SEMICeu/sdep/issues/91) (albeit deprecated)
@@ -30,7 +207,7 @@
 - Updated the documentation on [ID management](./docs/ARCHITECTURE_TECH.md#id-management) and [Idempotency](./docs/ARCHITECTURE_TECH.md#idempotency).
 - No impact on the API contract: only the descriptions of `POST /activities/bulk` and `POST /listings/bulk` changed
 
-<h1>1.10.1</h1>
+## 1.10.1
 
 - Resolved CVE-2026-114605 (denial of service in `dnspython`), by raising its minimum version to 2.9.0
 - Hardened the backend image: run as numeric non-root UID `10001` in group `0`, without setuid/setgid binaries (defense in-depth)
@@ -50,9 +227,7 @@
 
 ---
 
-**Impact**
-
----
+### Impact
 
 v1:
 
@@ -74,7 +249,7 @@ v2:
 
 [2] Work in progress (alpha)
 
-<h1>1.10.0</h1>
+## 1.10.0
 
 - Implemented idempotency for network failures: same records sent again do not create duplicates ([#91](https://github.com/SEMICeu/sdep/issues/91))
   - Versioning stays as it was: a record with the same ID but with other content is a new version (an update or correction)
@@ -93,7 +268,7 @@ v2:
   - The second request now waits for the first one, and then uses the platform or CA that the first one created
 - Renamed the make targets `restart`, `backend-restart` and `dbgate-restart` to `*recreate`, which better reflects stop, remove and start
 
-<h1>1.9.1</h1>
+## 1.9.1
 
 - Fixed a bug that resulted in a `500` error when a bulk item has a `listingId` or `activityId` that is not a string (e.g. `123`)
   - Such an item is now refused like any other invalid item: NOK, so `422` when all items fail
@@ -104,7 +279,7 @@ v2:
 - Updated the "Try it out" examples of POST activities and POST listings: they no longer send an `activityId` or `listingId`
   - So any party can test simultaneously (supplied example IDs would only belong to the first party that uses them)
 
-<h1>1.9.0</h1>
+## 1.9.0
 
 - Fixed a bug that resulted in platforms referencing an `areaId` of ambiguous competent authorities
   - A functional id (`areaId`, `listingId`, `activityId`) now belongs to one owner ([#95](https://github.com/SEMICeu/sdep/issues/95))
@@ -125,9 +300,7 @@ v2:
 
 ---
 
-**Impact**
-
----
+### Impact
 
 v1:
 
@@ -152,11 +325,11 @@ v2:
 | Country-specific  | `CA`, `STA`               | `v2`    | `alpha` | Narrowed     | GET activities: `registrationNumber` to 128            |
 | Country-specific  | `CA`, `STA`, `LSA`, `LMA` | `v2`    | `alpha` | Narrowed     | GET listings: `registrationNumber` to 128              |
 
-<h1>1.8.0</h1>
+## 1.8.0
 
 - Added a [test suites config](./tests/suites.txt), to steer tests over versions and over environments
 - Fixed a slow Keycloak key fetch that could block all backend requests
-- Changed NLgov REST API Design Rules `/core/publish-openapi` from roadmap to [deviation](./docs/API_TECH.md#nlgov-rest-api-design-rules)
+- Changed NLgov REST API Design Rules `/core/publish-openapi` from roadmap to [deviation](./docs/API_TECH.md#nlgov-rest-api-design-rules-compliance)
 - Fixed: a platform rename (changed `client_name`) preserves references from listings and activities
 - Improved status codes:
   - An unknown signing key (`kid`) gives `401` (was `503`)
@@ -173,7 +346,7 @@ v2:
   - Code names like authorization stay the same as in libraries
 - Improved documentation
 
-<h1>1.7.0</h1>
+## 1.7.0
 
 - Introduced random checks/flagged listings (v2, alpha)
   - **No impact on EU-harmonized v1**
@@ -189,19 +362,17 @@ v2:
 
 ---
 
-**Impact**
-
----
+### Impact
 
 v1:
 
-| Scope             | Domain | Version | Meta     | Delta                 | Notes                                               |
-| ----------------- | ------ | ------- | -------- | --------------------- | --------------------------------------------------- |
-| **EU-harmonized** | `STR`  | `v1`    | `stable` | **No impact**         |                                                     |
-| Country-specific  | `CA`   | `v1`    | `stable` | Narrowed              | GET areas & activities: max 1000 iso. unlimited [1] |
-| Country-specific  | `CA`   | `v1`    | `stable` | Widened               | GET activities: additional query filters [1]        |
-| Country-specific  | `AMA`  | `v1`    | `stable` | Alpha > beta > stable | Added activity monitoring authority                 |
-| Country-specific  | `STA`  | `v1`    | `stable` | Alpha > beta > stable | Added statistics authority                          |
+| Scope             | Domain | Version | Meta     | Delta                 | Notes                                                   |
+| ----------------- | ------ | ------- | -------- | --------------------- | ------------------------------------------------------- |
+| **EU-harmonized** | `STR`  | `v1`    | `stable` | **No impact**         |                                                         |
+| Country-specific  | `CA`   | `v1`    | `stable` | Narrowed              | GET areas & activities: max 1000 iso. unlimited **[1]** |
+| Country-specific  | `CA`   | `v1`    | `stable` | Widened               | GET activities: additional query filters [1]            |
+| Country-specific  | `AMA`  | `v1`    | `stable` | Alpha > beta > stable | Added activity monitoring authority                     |
+| Country-specific  | `STA`  | `v1`    | `stable` | Alpha > beta > stable | Added statistics authority                              |
 
 [1] Backported from CA/v2 to CA/v1, because CA/v2 is now `alpha` and (for now) not yet in production anymore (to avoid alpha data pollution)
 
@@ -211,13 +382,13 @@ v2:
 
 | Scope             | Domain | Version | Meta    | Delta            | Notes                                                                                          |
 | ----------------- | ------ | ------- | ------- | ---------------- | ---------------------------------------------------------------------------------------------- |
-| **EU-harmonized** | `STR`  | `v2`    | `alpha` | **Beta > alpha** | Was introduced in 1.6.0 as `beta`, but is re-introduced as `alpha` [2]                         |
+| **EU-harmonized** | `STR`  | `v2`    | `alpha` | **Beta > alpha** | Was introduced in 1.6.0 as `beta`, but is re-introduced as `alpha` **[2]**                     |
 | **EU-harmonized** | `STR`  | `v2`    | `alpha` | **Narrowed**     | GET areas: max 1000 iso. unlimited                                                             |
 | **EU-harmonized** | `STR`  | `v2`    | `alpha` | **Narrowed**     | POST activities: validate temporal on UTC                                                      |
 | **EU-harmonized** | `STR`  | `v2`    | `alpha` | **Narrowed**     | POST activities: validate area on regulation (must be `activity` or `all`, not `listing` only) |
 | **EU-harmonized** | `STR`  | `v2`    | `alpha` | **Widened**      | POST activities: `url` to 2048 characters                                                      |
 | **EU-harmonized** | `STR`  | `v2`    | `alpha` | **Widened**      | POST activities: `fullAddress` to 328 characters                                               |
-| Country-specific  | `CA`   | `v2`    | `alpha` | Beta > alpha     | Was introduced in 1.2.0 as `beta`, but is re-introduced as `alpha` [2]                         |
+| Country-specific  | `CA`   | `v2`    | `alpha` | Beta > alpha     | Was introduced in 1.2.0 as `beta`, but is re-introduced as `alpha` **[2]**                     |
 | Country-specific  | `CA`   | `v2`    | `alpha` | Narrowed         | GET activities: `url` to 2048 characters                                                       |
 | Country-specific  | `CA`   | `v2`    | `alpha` | Narrowed         | GET activities: `fullAddress` to 328 characters                                                |
 | Country-specific  | `LSA`  | `v2`    | `alpha` | New              | Added listing screening authority                                                              |
@@ -232,7 +403,7 @@ v2:
 
 ---
 
-**Details**
+### Details
 
 - Introduced random checks/flagged listings
   - Extended the [datamodel](./docs/DATAMODEL_TECH.md) with listing
@@ -254,7 +425,7 @@ v2:
   - Domains are now grouped by version (authentication, activities, listings); within each version by scope; and within scope sorted alphabetically
   - Every row shows the acronym spelled out (right-aligned), with the names conforming to [Definitions](./docs/DEFINITIONS.md)
   - Documented the field maximums of the activity responses (e.g. `url` 2048, `fullAddress` 328, `registrationNumber` 32), the database already enforces the same limits
-- Validated and [documented](./docs/API_TECH.md#nlgov-rest-api-design-rules) compliance with the [NLgov REST API Design Rules](https://gitdocumentatie.logius.nl/publicatie/api/adr/2.2.0/) and fixed some gaps (generic)
+- Validated and [documented](./docs/API_TECH.md#nlgov-rest-api-design-rules-compliance) compliance with the [NLgov REST API Design Rules](https://gitdocumentatie.logius.nl/publicatie/api/adr/2.2.0/) and fixed some gaps (generic)
   - `/core/no-trailing-slash`: a trailing slash returns 404 instead of a 307 redirect (but kept `v1` untouched)
   - `/core/version-header`: every response carries `API-Version: <major.minor.patch>` (the release version; the contract major stays in the path)
   - `/core/semver`: OpenAPI `info.version` is the release version (`1.7.0` instead of `PRD-1.7.0`); the environment moved to its own landing-page badge; the local default is `0.0.0-dev`
@@ -283,7 +454,7 @@ v2:
 - Added a `make dod` (Definition of Done) target
 - Split documentation into functional (`*_FUNC.md`) and technical (`*_TECH.md`) parts
 
-<h1>1.6.0</h1>
+## 1.6.0
 
 - Added STR `v2` (beta, EU GitHub issues [#75](https://github.com/SEMICeu/sdep/issues/75), [#80](https://github.com/SEMICeu/sdep/issues/80), [#81](https://github.com/SEMICeu/sdep/issues/81), [#83](https://github.com/SEMICeu/sdep/issues/83), [#84](https://github.com/SEMICeu/sdep/issues/84))
   - Activity timestamps must be UTC (offset `Z` or `+00:00`); other offsets (e.g. CET `+01:00`), no offset and date-only values are rejected
@@ -306,19 +477,19 @@ v2:
   - Python cannot compare such a pair, so the start-before-end check crashed and the whole batch got a 500 instead of a per-item result
   - Now a timestamp without timezone is read as UTC before any check, which is how the database already stored it; nothing changes for platforms that send a timezone
 
-<h1>1.5.0</h1>
+## 1.5.0
 
 - Removed the redundant filter prefix in the CA v2 and STA v1 (impacts the beta contract for both, no impact on STR v1)
 - Test CA v1 and v2 (beta) instead of only v1
 - Fine-tuned the functional design proposal for [listing regulation](./docs/LISTING_FUNC.md) aka. random checks
 
-<h1>1.4.3</h1>
+## 1.4.3
 
 - Split EU-harmonized and country-specific on the `/apis/docs` (main) page
 - Hardened the local keycloak startup for development purposes
 - Fine-tuned the functional design proposal for [listing regulation](./docs/LISTING_FUNC.md) aka. random checks
 
-<h1>1.4.2</h1>
+## 1.4.2
 
 - Restructured the [functional design](./README.md#functional)
 - Renewed the functional design proposal for [listing regulation](./docs/LISTING_FUNC.md) aka. random checks
@@ -337,12 +508,12 @@ v2:
 - Moved the API endpoint overview from the architecture document into the API document
 - Cleaned up duplicated version labels, a leftover test file and inaccurate makefile messages
 
-<h1>1.4.1</h1>
+## 1.4.1
 
 - Replaced the contact address on the API docs landing page with the functional mailbox `nationaalcoordinatorsdep@minbzk.nl`
 - Split the CVE check into separate steps
 
-<h1>1.4.0</h1>
+## 1.4.0
 
 - Added the optional `areaName` field to activity responses
   - Populated `areaName` from the related area for CA v1 and v2 activity lists, STA v1 activity lists, and successful STR v1 bulk response items
@@ -379,7 +550,7 @@ v2:
 - Improved the CVE scan (3/3)
   - Trivy version has been pinned
 
-<h1>1.3.2</h1>
+## 1.3.2
 
 - Fixed bulk activity POST returning HTTP 500 (`MultipleResultsFound`) when duplicate current owner rows existed
 - Implemented OAuth 2.0 JWT Client Authentication (RFC 7523), alongside the already implemented OAuth 2.0 Client Credentials Grant (RFC 6749).
@@ -389,7 +560,7 @@ v2:
   - Supports interactive testing in Swagger UI by directly authorizing via client ID & secret (under the hood, Swagger obtains the bearer token via the `/token` endpoint)
 - Updated the getting started guides (PRE, PRD) accordingly
 
-<h1>1.3.1</h1>
+## 1.3.1
 
 - Improved the performance-test tooling and Makefile test targets
   - Renamed `PERF_YES` to `PERF_AUTO_CONFIRM`, hardened perf-test cleanup to surface real errors and fail on cleanup failure
@@ -398,7 +569,7 @@ v2:
 - Activity filters now use UTC dates
 - Rewrote integration tests in python for better portability
 
-<h1>1.3.0</h1>
+## 1.3.0
 
 - Added a read-only Reporting (STA) `v1` API for statistics and reporting offices
   - Gated by a new `sdep_sta` role
@@ -414,23 +585,23 @@ v2:
   - Generalized the activity read and count layers to support the unscoped reporting reads
   - Removed dead test code
 
-<h1>1.2.0</h1>
+## 1.2.0
 
 - Added filtering support to the CA activities endpoint in `v2` API (date range, platform, and area) ([#71](https://github.com/SEMICeu/sdep/issues/71)).
   - Impact on API contract: new CA `/v2` endpoints; CA `/v1` unchanged.
 - Added database-level constraints backing the existing application-level constraints (defense in depth)
 - Added markdown linting and formatting
 
-<h1>1.1.5</h1>
+## 1.1.5
 
 - Fixed Keycloak/JWKS infrastructure errors being misclassified as HTTP 401; they now return HTTP 503
 - Fixed /api/auth/v1/token returning HTTP 500 instead of HTTP 503 when Keycloak responds with a malformed body
 
-<h1>1.1.4</h1>
+## 1.1.4
 
 - Pinned the transitive Starlette dependency to fix CVE-2026-48710 (BadHost)
 
-<h1>1.1.3</h1>
+## 1.1.3
 
 - Added a "make trivy" to run trivy on local machine
 - Improved the make test targets to ensure/start fullstack, and to avoid a needless backed recreate
@@ -438,17 +609,17 @@ v2:
 - Updated transitive dependency (idna) to fix CVE-2026-45409
 - Updated documentation to reflect code changes
 
-<h1>1.1.2</h1>
+## 1.1.2
 
 - Fixed the OAuth client ID validation regex to reject backslashes
 - Documentation updates
 - Added a script to generate EICAR files automatically, can be used to verify malware scanning
 
-<h1>1.1.1</h1>
+## 1.1.1
 
 - Patch: periods and underscores were rejected erroneously, this is now fixed
 
-<h1>1.0.1</h1>
+## 1.0.1
 
 - Fixed a bug where one CA could take over another CA’s areaId
 - Improved file upload/download sanitization
